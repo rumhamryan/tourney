@@ -7,10 +7,11 @@ from typing import Any
 
 import chip_storage
 import tournament_storage
-from chip_tournament import ChipTournament, _dispatch
-from chip_tournament import champion_index as chip_champion
+from chip_tournament import ChipTournament, _dispatch, _withdrawal_state
+from chip_tournament import tournament_finished as chip_finished
 from chip_tournament import validate_tournament as validate_chip
 from tournament_state import TournamentState, ready_matches, record_result, validate_tournament
+from tournament_state import withdraw_player as withdraw_bracket_player
 from tournament_storage import (
     _integer,
     _invalid_constant,
@@ -23,7 +24,7 @@ from tournament_storage import (
 
 TournamentSnapshot = TournamentState | ChipTournament
 _DOCUMENT_TYPE = "tourney-history"
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -36,11 +37,19 @@ class ResultRecord:
 
 
 @dataclass(frozen=True)
+class WithdrawalRecord:
+    """One withdrawal, including all automatic consequences, as an undo checkpoint."""
+
+    player_index: int
+    before: TournamentSnapshot
+
+
+@dataclass(frozen=True)
 class TournamentDocument:
     """Current play and its remaining undo stack, oldest checkpoint first."""
 
     state: TournamentSnapshot
-    history: tuple[ResultRecord, ...] = ()
+    history: tuple[ResultRecord | WithdrawalRecord, ...] = ()
 
 
 def _snapshot_payload(state: TournamentSnapshot) -> dict[str, Any]:
@@ -66,6 +75,10 @@ def _validate_bracket_transition(
     record: ResultRecord, before: TournamentState, after: TournamentState
 ) -> None:
     expected = record_result(before, record.match_id, record.winner_index)
+    _validate_bracket_assignments(expected, after)
+
+
+def _validate_bracket_assignments(expected: TournamentState, after: TournamentState) -> None:
     if replace(after, progress=expected.progress) != expected:
         raise ValueError("History changes the tournament identity.")
     previous = {item.match_id: item for item in expected.progress}
@@ -104,7 +117,13 @@ def _validate_chip_transition(
     record: ResultRecord, before: ChipTournament, after: ChipTournament
 ) -> None:
     expected = _chip_result(record, before)
-    new_round = chip_champion(expected) is None and all(
+    _validate_chip_after(expected, before, after)
+
+
+def _validate_chip_after(
+    expected: ChipTournament, before: ChipTournament, after: ChipTournament
+) -> None:
+    new_round = not chip_finished(expected) and all(
         match.winner_index is not None for match in expected.rounds[-1].matches
     )
     if not new_round:
@@ -138,11 +157,26 @@ def _validate_chip_transition(
         raise ValueError("History contains invalid chip table assignments.")
 
 
-def _validate_transition(record: ResultRecord, after: TournamentSnapshot) -> None:
+def _validate_transition(
+    record: ResultRecord | WithdrawalRecord, after: TournamentSnapshot
+) -> None:
+    if isinstance(record, WithdrawalRecord):
+        _validate_withdrawal_transition(record, after)
+        return
     if isinstance(record.before, TournamentState) and isinstance(after, TournamentState):
         _validate_bracket_transition(record, record.before, after)
     elif isinstance(record.before, ChipTournament) and isinstance(after, ChipTournament):
         _validate_chip_transition(record, record.before, after)
+    else:
+        raise ValueError("History cannot change tournament formats.")
+
+
+def _validate_withdrawal_transition(record: WithdrawalRecord, after: TournamentSnapshot) -> None:
+    before = record.before
+    if isinstance(before, TournamentState) and isinstance(after, TournamentState):
+        _validate_bracket_assignments(withdraw_bracket_player(before, record.player_index), after)
+    elif isinstance(before, ChipTournament) and isinstance(after, ChipTournament):
+        _validate_chip_after(_withdrawal_state(before, record.player_index), before, after)
     else:
         raise ValueError("History cannot change tournament formats.")
 
@@ -157,10 +191,14 @@ def validate_document(document: TournamentDocument) -> None:
             validate_chip(state)
     initial = snapshots[0]
     if isinstance(initial, TournamentState):
-        completed = any(item.status == "completed" for item in initial.progress)
+        completed = bool(initial.withdrawn) or any(
+            item.status in {"completed", "forfeit", "no_contest"} for item in initial.progress
+        )
     else:
-        completed = len(initial.rounds) != 1 or any(
-            match.winner_index is not None for match in initial.rounds[0].matches
+        completed = (
+            any(p.withdrawn_round is not None for p in initial.players)
+            or len(initial.rounds) != 1
+            or any(match.winner_index is not None for match in initial.rounds[0].matches)
         )
     if completed:
         raise ValueError("A tournament document must retain history for every result.")
@@ -187,6 +225,32 @@ def undo_result(document: TournamentDocument) -> TournamentDocument:
     return TournamentDocument(document.history[-1].before, document.history[:-1])
 
 
+def append_withdrawal(
+    document: TournamentDocument, player_index: int, updated: TournamentSnapshot
+) -> TournamentDocument:
+    """Append and validate one withdrawal and its automatic scheduling effects."""
+    candidate = TournamentDocument(
+        updated, (*document.history, WithdrawalRecord(player_index, document.state))
+    )
+    validate_document(candidate)
+    return candidate
+
+
+def _record_payload(record: ResultRecord | WithdrawalRecord) -> dict[str, Any]:
+    if isinstance(record, WithdrawalRecord):
+        return {
+            "action": "withdrawal",
+            "player_index": record.player_index,
+            "before": _snapshot_payload(record.before),
+        }
+    return {
+        "action": "result",
+        "match_id": record.match_id,
+        "winner_index": record.winner_index,
+        "before": _snapshot_payload(record.before),
+    }
+
+
 def dumps_document(document: TournamentDocument) -> str:
     """Encode the complete current tournament and persistent undo stack."""
     validate_document(document)
@@ -194,19 +258,17 @@ def dumps_document(document: TournamentDocument) -> str:
         "document_type": _DOCUMENT_TYPE,
         "schema_version": _SCHEMA_VERSION,
         "current": _snapshot_payload(document.state),
-        "history": [
-            {
-                "match_id": record.match_id,
-                "winner_index": record.winner_index,
-                "before": _snapshot_payload(record.before),
-            }
-            for record in document.history
-        ],
+        "history": [_record_payload(record) for record in document.history],
     }
     return json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
 
 
-def _record(value: object) -> ResultRecord:
+def _record(value: object) -> ResultRecord | WithdrawalRecord:
+    if isinstance(value, dict) and value.get("action") == "withdrawal":
+        item = _object(value, {"action", "player_index", "before"})
+        return WithdrawalRecord(_integer(item["player_index"]), _snapshot(item["before"]))
+    if isinstance(value, dict) and value.get("action") == "result":
+        value = {key: item for key, item in value.items() if key != "action"}
     item = _object(value, {"match_id", "winner_index", "before"})
     return ResultRecord(
         _string(item["match_id"]), _integer(item["winner_index"]), _snapshot(item["before"])
@@ -225,11 +287,16 @@ def _decode(contents: str) -> Any:
 def loads_document(contents: str) -> TournamentDocument:
     """Load a history document, rejecting unsupported versions and corrupt checkpoints."""
     item = _object(_decode(contents), {"document_type", "schema_version", "current", "history"})
-    if (
-        item["document_type"] != _DOCUMENT_TYPE
-        or _integer(item["schema_version"]) != _SCHEMA_VERSION
-    ):
+    if item["document_type"] != _DOCUMENT_TYPE or _integer(item["schema_version"]) not in {
+        1,
+        _SCHEMA_VERSION,
+    }:
         raise ValueError("Unsupported tournament document version or type.")
+    for value in _list(item["history"]):
+        if item["schema_version"] == 1:
+            _object(value, {"match_id", "winner_index", "before"})
+        elif not isinstance(value, dict) or value.get("action") not in {"result", "withdrawal"}:
+            raise ValueError("Unknown history action.")
     document = TournamentDocument(
         _snapshot(item["current"]), tuple(_record(value) for value in _list(item["history"]))
     )

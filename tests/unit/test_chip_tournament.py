@@ -33,6 +33,82 @@ def test_start_pairs_once_per_round_and_respects_table_capacity() -> None:
     validate_tournament(state)
 
 
+def test_withdrawal_forfeits_all_chips_and_preserves_other_play() -> None:
+    from chip_tournament import withdraw_player
+
+    state = start_tournament(["A", "B", "C", "D"], [3] * 4, 2)
+    updated = withdraw_player(state, 0)
+    assert updated.players[0].chips == 0
+    assert updated.players[0].withdrawn_round == 1
+    assert updated.players[1].chips == state.players[1].chips
+    match = updated.rounds[0].matches[0]
+    assert match.disposition == "forfeit"
+    assert match.winner_index == 1
+    assert match.table_number is None
+    assert updated.rounds[0].matches[1] == state.rounds[0].matches[1]
+    updated = record_result(updated, "R1M2", 2)
+    assert all(0 not in match.players for match in updated.rounds[-1].matches)
+    validate_tournament(updated)
+
+
+def test_withdrawal_declares_chip_champion_and_undo_input_is_unchanged() -> None:
+    from chip_tournament import withdraw_player
+
+    state = start_tournament(["Same", "Same"], [4, 4], 1)
+    updated = withdraw_player(state, 0)
+    assert champion_index(updated) == 1
+    assert updated.players[0].chips == 0
+    assert state.players[0].chips == state.players[0].starting_chips
+    assert updated.rounds[-1].matches[0].table_number is None
+    with pytest.raises(ValueError):
+        withdraw_player(updated, 1)
+
+
+def test_withdrawal_during_bye_preserves_round_and_bye_count() -> None:
+    from chip_tournament import withdraw_player
+
+    state = start_tournament(["A", "B", "C"], [3] * 3, 1)
+    updated = withdraw_player(state, 0)
+    assert updated.rounds == state.rounds
+    assert updated.players[0].byes == state.players[0].byes
+    assert updated.players[0].forfeited_chips == state.players[0].chips
+    updated = record_result(updated, "R1M1", 1)
+    assert updated.rounds[-1].bye_index is None
+    assert updated.rounds[-1].matches[0].players == (1, 2)
+    validate_tournament(updated)
+
+
+def test_withdrawal_after_completed_match_preserves_loss_accounting() -> None:
+    from chip_tournament import withdraw_player
+
+    state = start_tournament(["A", "B", "C", "D"], [3] * 4, 1)
+    state = record_result(state, "R1M1", 1)
+    updated = withdraw_player(state, 0)
+    assert updated.players[0].forfeited_chips == state.players[0].chips
+    assert updated.rounds == state.rounds
+    updated = record_result(updated, "R1M2", 2)
+    validate_tournament(updated)
+
+
+def test_withdrawal_from_waiting_chip_match_does_not_move_active_table() -> None:
+    from chip_tournament import withdraw_player
+
+    state = start_tournament(["A", "B", "C", "D"], [2] * 4, 1)
+    updated = withdraw_player(state, 2)
+    assert updated.rounds[-1].matches[0] == state.rounds[-1].matches[0]
+    assert updated.rounds[-1].matches[1].winner_index == state.rounds[-1].matches[1].players[1]
+    assert updated.players[2].chips == 0
+
+
+@pytest.mark.parametrize("index", [-1, 99, True])
+def test_withdrawal_rejects_invalid_chip_player(index: int) -> None:
+    from chip_tournament import withdraw_player
+
+    state = start_tournament(["A", "B"], [2, 2], 1)
+    with pytest.raises(ValueError):
+        withdraw_player(state, index)
+
+
 def test_result_removes_one_chip_and_dispatches_waiting_match_without_new_round() -> None:
     original = start_tournament(["Same"] * 6, [2] * 6, 2)
     state = record_result(original, "R1M1", 1)

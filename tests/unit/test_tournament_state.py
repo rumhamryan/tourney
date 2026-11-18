@@ -23,6 +23,97 @@ def state() -> TournamentState:
     return TournamentState(draw, tuple(reversed(draw.names)), 4)
 
 
+@pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
+def test_withdrawal_preserves_results_and_excludes_player(format_: str) -> None:
+    from table_scheduler import schedule_tables
+    from tournament_state import eligible_players, withdraw_player
+
+    draw = build_preview(["A", "B", "C", "D"], format_)
+    state = schedule_tables(TournamentState(draw, draw.names, 2)).state
+    state = record_result(state, "W1", 0)
+    before = state.progress[0]
+    state = withdraw_player(state, 0)
+    assert before in state.progress
+    assert 0 not in eligible_players(state)
+    while champion_index(state) is None:
+        state = schedule_tables(state).state
+        active = next(item for item in state.progress if item.status == "in_progress")
+        players = match_players(state, active.match_id)
+        assert 0 not in players
+        assert players[0] is not None
+        state = record_result(state, active.match_id, players[0])
+    validate_tournament(state)
+
+
+def test_withdrawal_resolves_active_match_and_rejects_repeat(state: TournamentState) -> None:
+    from table_scheduler import schedule_tables
+    from tournament_state import withdraw_player
+
+    state = schedule_tables(state).state
+    updated = withdraw_player(state, 0)
+    match = next(item for item in updated.progress if item.match_id == "W1")
+    assert match.status == "forfeit"
+    assert match.winner_index == 1
+    assert match.table_number is None
+    assert state.progress[1] in updated.progress
+    with pytest.raises(ValueError):
+        withdraw_player(updated, 0)
+
+
+def test_withdrawal_waits_for_feeder_and_keeps_historical_bye() -> None:
+    from table_scheduler import schedule_tables
+    from tournament_state import withdraw_player
+
+    draw = build_preview(["A", "B", "Bye player"], "Double Elimination")
+    state = schedule_tables(TournamentState(draw, draw.names, 1)).state
+    state = record_result(state, "W1", 0)
+    state = schedule_tables(state).state
+    state = record_result(state, "W3", 2)
+    state = withdraw_player(state, 2)
+    assert match_players(state, "W3") == (0, 2)
+    assert resolved_outcomes(state)["W3"] == (2, 0)
+    validate_tournament(state)
+
+
+def test_withdrawal_does_not_advance_before_opponent_is_known(state: TournamentState) -> None:
+    from table_scheduler import schedule_tables
+    from tournament_state import withdraw_player
+
+    state = schedule_tables(state).state
+    state = record_result(state, "W1", 0)
+    state = withdraw_player(state, 0)
+    assert "W3" not in resolved_outcomes(state)
+    expected_winner = 2
+    state = record_result(state, "W2", expected_winner)
+    assert champion_index(state) == expected_winner
+    assert next(item for item in state.progress if item.match_id == "W3").status == "forfeit"
+
+
+@pytest.mark.parametrize("index", [-1, 99, True])
+def test_withdrawal_rejects_invalid_indices(state: TournamentState, index: int) -> None:
+    from tournament_state import withdraw_player
+
+    with pytest.raises(ValueError):
+        withdraw_player(state, index)
+
+
+@pytest.mark.parametrize("lower_wins", [False, True])
+@pytest.mark.parametrize("withdrawn", [0, 1])
+def test_withdrawal_in_double_final_or_reset(lower_wins: bool, withdrawn: int) -> None:
+    from table_scheduler import schedule_tables
+    from tournament_state import tournament_finished, withdraw_player
+
+    draw = build_preview(["A", "B"], "Double Elimination")
+    state = schedule_tables(TournamentState(draw, draw.names, 1)).state
+    state = schedule_tables(record_result(state, "W1", 0)).state
+    if lower_wins:
+        state = schedule_tables(record_result(state, "GF", 1)).state
+    state = withdraw_player(state, withdrawn)
+    assert tournament_finished(state)
+    assert champion_index(state) == 1 - withdrawn
+    assert not ready_matches(state)
+
+
 def test_record_result_releases_table_and_unlocks_next_match(state: TournamentState) -> None:
     active = replace(
         state,

@@ -10,6 +10,8 @@ from table_scheduler import schedule_tables
 from tournament_state import MatchProgress, TableLabel, TournamentState, record_result
 from tournament_storage import dumps_tournament, loads_tournament
 
+_CURRENT_SCHEMA_VERSION = 2
+
 
 @pytest.fixture
 def state() -> TournamentState:
@@ -30,7 +32,7 @@ def state() -> TournamentState:
 def test_json_round_trip_preserves_every_parameter(state: TournamentState) -> None:
     contents = dumps_tournament(state)
     payload = json.loads(contents)
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] == _CURRENT_SCHEMA_VERSION
     assert "Zoë" in contents and "李" in contents
     assert loads_tournament(contents) == state
     assert loads_tournament(contents).draw.matches == state.draw.matches
@@ -44,9 +46,23 @@ def test_scheduled_results_round_trip_without_solver_metadata() -> None:
     resumed = schedule_tables(completed).state
     contents = dumps_tournament(resumed)
     assert loads_tournament(contents) == resumed
-    assert json.loads(contents)["schema_version"] == 1
+    assert json.loads(contents)["schema_version"] == _CURRENT_SCHEMA_VERSION
     assert "algorithm" not in json.loads(contents)
     assert resumed.table_labels == state.table_labels
+
+
+def test_version_one_bracket_defaults_to_no_withdrawals(state: TournamentState) -> None:
+    payload = json.loads(dumps_tournament(state))
+    payload["schema_version"] = 1
+    del payload["withdrawn"]
+    assert loads_tournament(json.dumps(payload)) == state
+
+
+def test_withdrawn_bracket_snapshot_round_trips(state: TournamentState) -> None:
+    from tournament_state import withdraw_player
+
+    updated = withdraw_player(state, 1)
+    assert loads_tournament(dumps_tournament(updated)) == updated
 
 
 @pytest.mark.parametrize("count", range(2, 33))
@@ -78,7 +94,7 @@ def test_rejects_malformed_or_unsupported_files(contents: str) -> None:
     "key, value",
     [
         ("schema_version", True),
-        ("schema_version", 2),
+        ("schema_version", 99),
         ("table_count", "3"),
         ("table_count", 1.5),
         ("draw_locked", "true"),

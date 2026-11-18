@@ -18,6 +18,8 @@ class ChipPlayer:
     starting_chips: int
     chips: int
     byes: int = 0
+    withdrawn_round: int | None = None
+    forfeited_chips: int = 0
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,7 @@ class ChipMatch:
     players: tuple[int, int]
     table_number: int | None = None
     winner_index: int | None = None
+    disposition: str = "played"
 
 
 @dataclass(frozen=True)
@@ -69,6 +72,19 @@ def _validate_players(state: ChipTournament) -> None:
             )
         if not _number(player.byes, len(state.rounds)):
             raise ValueError("Invalid bye count.")
+        _validate_withdrawal(player, len(state.rounds))
+
+
+def _validate_withdrawal(player: ChipPlayer, rounds: int) -> None:
+    if player.withdrawn_round is None:
+        if type(player.forfeited_chips) is not int or player.forfeited_chips != 0:
+            raise ValueError("Only withdrawn players can forfeit chips.")
+    elif (
+        not _number(player.withdrawn_round, rounds, 1)
+        or not _number(player.forfeited_chips, player.starting_chips, 1)
+        or player.chips != 0
+    ):
+        raise ValueError("Invalid chip withdrawal.")
 
 
 def _validate_participants(round_: ChipRound, chips: list[int], byes: list[int]) -> None:
@@ -92,13 +108,22 @@ def _validate_participants(round_: ChipRound, chips: list[int], byes: list[int])
 
 
 def _validate_match(match: ChipMatch, chips: list[int], tables: set[int], table_count: int) -> None:
+    if match.disposition not in {"played", "forfeit", "cancelled"}:
+        raise ValueError("Unknown match disposition.")
+    if match.disposition == "cancelled":
+        if match.winner_index is not None or match.table_number is not None:
+            raise ValueError("Cancelled matches cannot have winners or tables.")
+        return
+    if match.disposition == "forfeit" and match.winner_index is None:
+        raise ValueError("Forfeits need an opponent as winner.")
     if match.winner_index is not None:
         if type(match.winner_index) is not int or match.winner_index not in match.players:
             raise ValueError("A match winner must be one of its players.")
         if match.table_number is not None:
             raise ValueError("Completed matches cannot occupy tables.")
         loser = next(player for player in match.players if player != match.winner_index)
-        chips[loser] -= 1
+        if match.disposition == "played":
+            chips[loser] -= 1
     elif match.table_number is not None:
         if not _number(match.table_number, table_count, 1) or match.table_number in tables:
             raise ValueError("Active matches must occupy distinct, existing tables.")
@@ -137,6 +162,12 @@ def validate_tournament(state: ChipTournament) -> None:
         tables: set[int] = set()
         for match in round_.matches:
             _validate_match(match, chips, tables, state.table_count)
+            _validate_match_withdrawal(match, state, number)
+        for index, player in enumerate(state.players):
+            if player.withdrawn_round == number:
+                if chips[index] != player.forfeited_chips:
+                    raise ValueError("Forfeited chips disagree with played results.")
+                chips[index] = 0
         if number < len(state.rounds) and any(
             match.winner_index is None for match in round_.matches
         ):
@@ -147,10 +178,39 @@ def validate_tournament(state: ChipTournament) -> None:
         raise ValueError("Chip or bye counts disagree with the recorded rounds.")
 
 
+def _validate_match_withdrawal(match: ChipMatch, state: ChipTournament, number: int) -> None:
+    if match.disposition == "forfeit":
+        loser = next(index for index in match.players if index != match.winner_index)
+        if state.players[loser].withdrawn_round != number:
+            raise ValueError("A forfeit must correspond to a withdrawal in that round.")
+    if match.disposition == "cancelled" and (
+        number != len(state.rounds) or not tournament_finished(state)
+    ):
+        raise ValueError("Only unfinished matches in a finished tournament can be cancelled.")
+    if (
+        match.winner_index is None
+        and match.disposition != "cancelled"
+        and any(state.players[index].withdrawn_round == number for index in match.players)
+    ):
+        raise ValueError("Withdrawn players cannot have unfinished matchups.")
+
+
 def champion_index(state: ChipTournament) -> int | None:
     """Identify the champion when only one player still has chips."""
     alive = [index for index, player in enumerate(state.players) if player.chips > 0]
     return alive[0] if len(alive) == 1 else None
+
+
+def tournament_finished(state: ChipTournament) -> bool:
+    """Return whether at most one eligible participant remains."""
+    return sum(player.chips > 0 for player in state.players) <= 1
+
+
+def eligible_players(state: ChipTournament) -> tuple[int, ...]:
+    """Return stable indices eligible for withdrawal or future pairing."""
+    if tournament_finished(state):
+        return ()
+    return tuple(index for index, player in enumerate(state.players) if player.chips > 0)
 
 
 def _dispatch(state: ChipTournament) -> ChipTournament:
@@ -159,7 +219,11 @@ def _dispatch(state: ChipTournament) -> ChipTournament:
     matches = list(round_.matches)
     table = 1
     for index, match in enumerate(matches):
-        if match.winner_index is not None or match.table_number is not None:
+        if (
+            match.winner_index is not None
+            or match.table_number is not None
+            or match.disposition == "cancelled"
+        ):
             continue
         if len(occupied) == state.table_count:
             break
@@ -211,7 +275,7 @@ def start_tournament(
 def resume_tournament(state: ChipTournament) -> ChipTournament:
     """Fill free tables without changing any unfinished round's pairings."""
     validate_tournament(state)
-    if champion_index(state) is not None:
+    if tournament_finished(state):
         return state
     if all(match.winner_index is not None for match in state.rounds[-1].matches):
         return _next_round(state)
@@ -238,3 +302,47 @@ def record_result(state: ChipTournament, match_id: str, winner_index: int) -> Ch
     result = resume_tournament(result)
     validate_tournament(result)
     return result
+
+
+def withdraw_player(state: ChipTournament, player_index: int) -> ChipTournament:
+    """Forfeit all remaining chips and the unfinished pairing as one action."""
+    updated = resume_tournament(_withdrawal_state(state, player_index))
+    validate_tournament(updated)
+    return updated
+
+
+def _withdrawal_state(state: ChipTournament, player_index: int) -> ChipTournament:
+    """Resolve a withdrawal without drawing or dispatching a subsequent round."""
+    validate_tournament(state)
+    if type(player_index) is not int or player_index not in eligible_players(state):
+        raise ValueError("Choose a participant who is still competing.")
+    players = list(state.players)
+    player = players[player_index]
+    players[player_index] = replace(
+        player, chips=0, withdrawn_round=len(state.rounds), forfeited_chips=player.chips
+    )
+    matches = tuple(_withdraw_match(match, player_index) for match in state.rounds[-1].matches)
+    updated = replace(
+        state,
+        players=tuple(players),
+        rounds=(*state.rounds[:-1], replace(state.rounds[-1], matches=matches)),
+    )
+    if tournament_finished(updated):
+        matches = tuple(
+            replace(match, table_number=None, disposition="cancelled")
+            if match.winner_index is None
+            else match
+            for match in matches
+        )
+        updated = replace(
+            updated, rounds=(*updated.rounds[:-1], replace(updated.rounds[-1], matches=matches))
+        )
+    validate_tournament(updated)
+    return updated
+
+
+def _withdraw_match(match: ChipMatch, player_index: int) -> ChipMatch:
+    if player_index not in match.players or match.winner_index is not None:
+        return match
+    winner = next(index for index in match.players if index != player_index)
+    return replace(match, winner_index=winner, table_number=None, disposition="forfeit")

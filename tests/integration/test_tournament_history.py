@@ -8,8 +8,8 @@ from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QTextEdit
 
-from main_menu import MainMenu
-from tournament_file import load_document
+from main_menu import MainMenu, _PlayersDialog
+from tournament_file import ResultRecord, load_document
 from tournament_state import TournamentState
 from tournament_storage import save_tournament
 
@@ -48,6 +48,125 @@ def start(menu: MainMenu, path: Path, format_: str = "Single Elimination") -> No
     ):
         menu._show_preview(format_, ["A", "B", "C", "D"], 2)
     wait(menu)
+
+
+@pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination", "Chip Tournament"])
+def test_players_dialog_withdraw_reload_and_undo(
+    window: MainMenu, tmp_path: Path, format_: str
+) -> None:
+    path = tmp_path / "withdrawal.json"
+    if format_ == "Chip Tournament":
+        window.player_entry.restore_chip_setup(["A", "B", "C", "D"], [3] * 4, 2)
+    start(window, path, format_)
+    original = window.document
+
+    def choose() -> None:
+        dialog = QApplication.activeModalWidget()
+        assert isinstance(dialog, _PlayersDialog)
+        item = dialog.roster.topLevelItem(0)
+        assert item is not None
+        dialog.roster.setCurrentItem(item)
+        assert dialog.withdraw_button.isEnabled()
+        dialog.withdraw_button.click()
+
+    QTimer.singleShot(0, choose)
+    with patch(
+        "main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.Yes
+    ) as confirm:
+        window._show_players()
+    wait(window)
+    assert confirm.call_args.kwargs["confirm_label"] == "Withdraw A"
+    assert load_document(path) == window.document
+    with patch("main_menu.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+        window._load_tournament()
+    assert "withdrawal" in window._undo_description()
+    if format_ == "Chip Tournament":
+        assert window.chip_tournament is not None
+        assert window.chip_tournament.players[0].chips == 0
+        last = window.chip_view.leaderboard.topLevelItem(3)
+        assert last is not None and "Withdrawn" in last.text(0)
+    with patch("main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.Yes):
+        window._undo_result()
+    assert window.document == original
+
+
+def test_withdrawal_cancel_and_save_failure_preserve_committed_tournament(
+    window: MainMenu, tmp_path: Path
+) -> None:
+    path = tmp_path / "withdrawal.json"
+    start(window, path)
+    original = window.document
+    contents = path.read_bytes()
+    with patch("main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.No):
+        window._withdraw_player(0)
+    assert window.document == original
+    assert path.read_bytes() == contents
+    with (
+        patch("main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.Yes),
+        patch("main_menu.save_document", side_effect=OSError("disk full")),
+        patch("main_menu.MainMenu._show_warning") as warning,
+    ):
+        window._withdraw_player(0)
+    warning.assert_called_once()
+    assert window.document == original
+    assert path.read_bytes() == contents
+    assert window.bracket_view.players_button.isEnabled()
+
+
+def test_players_dialog_distinguishes_duplicate_names_and_ineligible_players(
+    window: MainMenu,
+) -> None:
+    from chip_tournament import start_tournament, withdraw_player
+
+    state = withdraw_player(start_tournament(["Same"] * 4, [3] * 4, 2), 0)
+    dialog = _PlayersDialog(state, window)
+    first, second = dialog.roster.topLevelItem(0), dialog.roster.topLevelItem(1)
+    assert first is not None and second is not None
+    assert first.text(0) != second.text(0)
+    assert "Withdrawn" in first.text(1)
+    dialog.roster.setCurrentItem(first)
+    assert not dialog.withdraw_button.isEnabled()
+    dialog.roster.setCurrentItem(second)
+    assert dialog.withdraw_button.isEnabled()
+    dialog.deleteLater()
+
+
+def test_withdrawal_confirmation_uses_named_action_and_cancel(window: MainMenu) -> None:
+    def cancel() -> None:
+        dialog = QApplication.activeModalWidget()
+        assert isinstance(dialog, QMessageBox)
+        confirm = dialog.button(QMessageBox.StandardButton.Yes)
+        cancel_button = dialog.button(QMessageBox.StandardButton.No)
+        assert confirm is not None and cancel_button is not None
+        assert confirm.text() == "Withdraw Alice"
+        assert cancel_button.text() == "Cancel"
+        assert dialog.defaultButton() == cancel_button
+        cancel_button.click()
+
+    QTimer.singleShot(0, cancel)
+    assert (
+        window._confirm_action(
+            "Withdraw Alice?", "All chips will be forfeited.", confirm_label="Withdraw Alice"
+        )
+        == QMessageBox.StandardButton.No
+    )
+
+
+def test_withdrawal_schedule_failure_preserves_tournament(window: MainMenu, tmp_path: Path) -> None:
+    path = tmp_path / "schedule-failure.json"
+    start(window, path)
+    original = window.document
+    contents = path.read_bytes()
+    with (
+        patch("main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.Yes),
+        patch("main_menu.schedule_tables", side_effect=RuntimeError("scheduler failed")),
+        patch("main_menu.MainMenu._show_warning") as warning,
+    ):
+        window._withdraw_player(0)
+    warning.assert_called_once()
+    assert window.document == original
+    assert path.read_bytes() == contents
+    assert window.bracket_view.players_button.isEnabled()
 
 
 @pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
@@ -108,7 +227,7 @@ def test_undo_prompt_identifies_reassigned_table(
         "main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.Yes
     ) as confirm:
         window._undo_result()
-    confirm.assert_called_once_with("Undo Last Result?", expected)
+    confirm.assert_called_once_with("Undo Last Action?", expected)
     assert window.document.state == original
     assert load_document(path).state == original
 
@@ -242,7 +361,11 @@ def test_save_as_switches_path_only_on_success(window: MainMenu, tmp_path: Path)
     old_contents = original.read_bytes()
     window._record_result("W2", 2)
     assert original.read_bytes() == old_contents
-    assert [record.match_id for record in load_document(copy).history] == ["W1", "W2"]
+    assert [
+        record.match_id
+        for record in load_document(copy).history
+        if isinstance(record, ResultRecord)
+    ] == ["W1", "W2"]
 
 
 def test_initial_overwrite_cancel_keeps_existing_file(window: MainMenu, tmp_path: Path) -> None:
@@ -374,7 +497,7 @@ def test_dismissing_menu_confirmation_keeps_tournament_open(
 
 def _message_metrics(window: MainMenu, path: Path, action: str) -> tuple[QSize, float]:
     messages = {
-        "undo": ("Undo Last Result?", window._undo_description()),
+        "undo": ("Undo Last Action?", window._undo_description()),
         "menu": ("Return to Main Menu?", "Return to the main menu?"),
         "replace": ("Replace Saved Tournament?", f"Replace {path.name}?"),
         "warning": ("Warning", "Example warning."),

@@ -16,22 +16,26 @@ from tournament_storage import (
     _unique_object,
 )
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _MATCH_PLAYERS = 2
 
 
 def _player(value: object) -> ChipPlayer:
-    item = _object(value, {"name", "starting_chips", "chips", "byes"})
+    item = _object(
+        value, {"name", "starting_chips", "chips", "byes", "withdrawn_round", "forfeited_chips"}
+    )
     return ChipPlayer(
         _string(item["name"]),
         _integer(item["starting_chips"]),
         _integer(item["chips"]),
         _integer(item["byes"]),
+        _optional_integer(item["withdrawn_round"]),
+        _integer(item["forfeited_chips"]),
     )
 
 
 def _match(value: object) -> ChipMatch:
-    item = _object(value, {"identifier", "players", "table_number", "winner_index"})
+    item = _object(value, {"identifier", "players", "table_number", "winner_index", "disposition"})
     players = _list(item["players"])
     if len(players) != _MATCH_PLAYERS:
         raise ValueError("Each matchup must contain two players.")
@@ -40,6 +44,7 @@ def _match(value: object) -> ChipMatch:
         (_integer(players[0]), _integer(players[1])),
         _optional_integer(item["table_number"]),
         _optional_integer(item["winner_index"]),
+        _string(item["disposition"]),
     )
 
 
@@ -68,8 +73,13 @@ def loads_tournament(contents: str) -> ChipTournament:
     except (json.JSONDecodeError, RecursionError) as error:
         raise ValueError("This is not a valid tournament JSON file.") from error
     item = _object(value, {"schema_version", "format", "players", "table_count", "rounds"})
-    if _integer(item["schema_version"]) != _SCHEMA_VERSION or item["format"] != "Chip Tournament":
+    if (
+        _integer(item["schema_version"]) not in {1, _SCHEMA_VERSION}
+        or item["format"] != "Chip Tournament"
+    ):
         raise ValueError("Unsupported chip tournament file version or format.")
+    if item["schema_version"] == 1:
+        item = _upgrade_legacy(item)
     state = ChipTournament(
         tuple(_player(player) for player in _list(item["players"])),
         _integer(item["table_count"]),
@@ -77,6 +87,18 @@ def loads_tournament(contents: str) -> ChipTournament:
     )
     validate_tournament(state)
     return state
+
+
+def _upgrade_legacy(item: dict[str, object]) -> dict[str, object]:
+    for value in _list(item["players"]):
+        player = _object(value, {"name", "starting_chips", "chips", "byes"})
+        player.update(withdrawn_round=None, forfeited_chips=0)
+    for value in _list(item["rounds"]):
+        round_ = _object(value, {"number", "matches", "bye_index"})
+        for match_value in _list(round_["matches"]):
+            match = _object(match_value, {"identifier", "players", "table_number", "winner_index"})
+            match["disposition"] = "played"
+    return item
 
 
 def save_tournament(path: Path, state: ChipTournament) -> None:

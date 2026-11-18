@@ -415,7 +415,8 @@ def test_start_assigns_tables_and_recording_winner_refills_them(
     assert menu.tournament is not None and menu.tournament.draw_locked
     assert menu.tournament.progress == (MatchProgress("W1", "in_progress", table_number=1),)
     assert [button.text() for button in menu.bracket_view.findChildren(QPushButton)] == [
-        "&Undo Last Result",
+        "&Undo Last Action",
+        "&Players…",
         "&Back to Menu",
     ]
 

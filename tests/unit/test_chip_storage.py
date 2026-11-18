@@ -9,6 +9,26 @@ from chip_storage import dumps_tournament, load_tournament, loads_tournament, sa
 from chip_tournament import champion_index, record_result, start_tournament
 
 
+def test_version_one_chip_snapshot_loads_with_defaults() -> None:
+    state = start_tournament(["A", "B", "C"], [3] * 3, 1)
+    payload = json.loads(dumps_tournament(state))
+    payload["schema_version"] = 1
+    for player in payload["players"]:
+        del player["withdrawn_round"]
+        del player["forfeited_chips"]
+    for round_ in payload["rounds"]:
+        for match in round_["matches"]:
+            del match["disposition"]
+    assert loads_tournament(json.dumps(payload)) == state
+
+
+def test_chip_withdrawal_snapshot_preserves_forfeited_chips() -> None:
+    from chip_tournament import withdraw_player
+
+    state = withdraw_player(start_tournament(["A", "B"], [3, 3], 1), 0)
+    assert loads_tournament(dumps_tournament(state)) == state
+
+
 @pytest.mark.parametrize("players", [2, 3, 5, 32])
 def test_round_trip_preserves_every_round_result_and_assignment(players: int) -> None:
     state = start_tournament(["Zoë 李"] * players, [2] * players, 3)
@@ -120,7 +140,13 @@ def test_incomplete_round_cannot_be_followed_by_another_round() -> None:
         "number": 2,
         "bye_index": None,
         "matches": [
-            {"identifier": "R2M1", "players": [0, 1], "table_number": 1, "winner_index": None}
+            {
+                "identifier": "R2M1",
+                "players": [0, 1],
+                "table_number": 1,
+                "winner_index": None,
+                "disposition": "played",
+            }
         ],
     }
     payload["rounds"].append(next_round)

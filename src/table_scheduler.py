@@ -12,9 +12,9 @@ from bracket_preview import PreviewMatch
 from tournament_state import (
     MatchProgress,
     TournamentState,
-    champion_index,
     ready_matches,
     resolved_outcomes,
+    tournament_finished,
     validate_tournament,
 )
 
@@ -40,7 +40,7 @@ class _Task:
 
 def _tasks(state: TournamentState) -> tuple[_Task, ...]:
     outcomes = resolved_outcomes(state)
-    finished = champion_index(state) is not None
+    finished = tournament_finished(state)
     matches = [
         match
         for match in state.draw.matches

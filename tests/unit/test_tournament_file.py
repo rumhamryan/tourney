@@ -9,7 +9,9 @@ from bracket_preview import build_preview
 from chip_tournament import start_tournament
 from table_scheduler import schedule_tables
 from tournament_file import (
+    ResultRecord,
     TournamentDocument,
+    TournamentSnapshot,
     append_result,
     dumps_document,
     load_document,
@@ -24,6 +26,98 @@ def bracket_document(format_: str = "Single Elimination") -> TournamentDocument:
     draw = build_preview(["Same", "Same", "李", "Dana"], format_)
     state = schedule_tables(TournamentState(draw, draw.names, 2)).state
     return TournamentDocument(state)
+
+
+@pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination", "Chip Tournament"])
+def test_withdrawal_and_subsequent_result_reload_and_undo(format_: str) -> None:
+    from chip_tournament import ChipTournament
+    from chip_tournament import record_result as chip_result
+    from chip_tournament import withdraw_player as chip_withdraw
+    from tournament_file import append_withdrawal
+    from tournament_state import withdraw_player
+
+    original = (
+        TournamentDocument(start_tournament(["Same"] * 4, [3] * 4, 2))
+        if format_ == "Chip Tournament"
+        else bracket_document(format_)
+    )
+    state = original.state
+    updated: TournamentSnapshot
+    if isinstance(state, TournamentState):
+        updated = schedule_tables(withdraw_player(state, 0)).state
+    else:
+        updated = chip_withdraw(state, 0)
+    withdrawn = append_withdrawal(original, 0, updated)
+    assert loads_document(dumps_document(withdrawn)) == withdrawn
+    played: TournamentSnapshot
+    winner: int | None
+    if isinstance(updated, ChipTournament):
+        active = next(match for match in updated.rounds[-1].matches if match.table_number)
+        match_id, winner = active.identifier, active.players[0]
+        played = chip_result(updated, match_id, winner)
+    else:
+        match_id = next(item.match_id for item in updated.progress if item.status == "in_progress")
+        winner = match_players(updated, match_id)[0]
+        assert winner is not None
+        played = schedule_tables(record_result(updated, match_id, winner)).state
+    document = append_result(withdrawn, match_id, winner, played)
+    with patch("chip_tournament.shuffle", side_effect=AssertionError("redraw")):
+        restored = undo_result(loads_document(dumps_document(document)))
+        assert restored == withdrawn
+        assert undo_result(restored) == original
+
+
+def test_chip_withdrawal_new_round_is_validated_without_redrawing() -> None:
+    from chip_tournament import record_result as chip_result
+    from chip_tournament import withdraw_player
+    from tournament_file import append_withdrawal
+
+    state = start_tournament(["A", "B", "C", "D"], [3] * 4, 2)
+    original = TournamentDocument(state)
+    winner = state.rounds[0].matches[0].players[0]
+    state = chip_result(state, "R1M1", winner)
+    original = append_result(original, "R1M1", winner, state)
+    target = state.rounds[0].matches[1].players[0]
+    updated = withdraw_player(state, target)
+    assert len(updated.rounds) > len(state.rounds)
+    document = append_withdrawal(original, target, updated)
+    with patch("chip_tournament.shuffle", side_effect=AssertionError("redraw")):
+        assert loads_document(dumps_document(document)) == document
+
+
+@pytest.mark.parametrize("corruption", ["player", "chips", "action", "missing_history"])
+def test_corrupt_withdrawal_document_is_rejected(corruption: str) -> None:
+    from chip_tournament import withdraw_player
+    from tournament_file import append_withdrawal
+
+    state = start_tournament(["A", "B"], [3, 3], 1)
+    document = append_withdrawal(TournamentDocument(state), 0, withdraw_player(state, 0))
+    payload = json.loads(dumps_document(document))
+    if corruption == "player":
+        payload["history"][0]["player_index"] = True
+    elif corruption == "chips":
+        payload["current"]["players"][0]["forfeited_chips"] = 1
+    elif corruption == "action":
+        payload["history"][0]["action"] = "unknown"
+    else:
+        payload["history"] = []
+    with pytest.raises(ValueError):
+        loads_document(json.dumps(payload))
+
+
+def test_version_one_document_loads_with_result_history() -> None:
+    original = bracket_document()
+    assert isinstance(original.state, TournamentState)
+    updated = schedule_tables(record_result(original.state, "W1", 0)).state
+    document = append_result(original, "W1", 0, updated)
+    payload = json.loads(dumps_document(document))
+    payload["schema_version"] = 1
+    for snapshot in [payload["current"], *(r["before"] for r in payload["history"])]:
+        snapshot["schema_version"] = 1
+        del snapshot["withdrawn"]
+    for record in payload["history"]:
+        del record["action"]
+    assert loads_document(json.dumps(payload)) == document
 
 
 @pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
@@ -45,6 +139,7 @@ def test_all_results_undo_exactly_after_reload(format_: str) -> None:
         document = loads_document(dumps_document(document))
     assert checkpoints
     if format_ == "Double Elimination":
+        assert isinstance(document.history[-1], ResultRecord)
         assert document.history[-1].match_id == "RESET"
     for checkpoint in reversed(checkpoints):
         document = undo_result(document)
@@ -82,6 +177,7 @@ def test_undo_then_correct_replaces_history_continuation() -> None:
     corrected = schedule_tables(record_result(restored.state, "W1", 1)).state
     document = append_result(restored, "W1", 1, corrected)
     assert len(document.history) == 1
+    assert isinstance(document.history[0], ResultRecord)
     assert document.history[0].winner_index == 1
     assert undo_result(document) == original
 

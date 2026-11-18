@@ -10,7 +10,7 @@ from typing import Any
 from bracket_preview import Draw, PreviewMatch, Source
 from tournament_state import MatchProgress, TableLabel, TournamentState, validate_tournament
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _MATCH_SLOTS = 2
 
 
@@ -127,8 +127,15 @@ def loads_tournament(contents: str) -> TournamentState:
         )
     except (json.JSONDecodeError, RecursionError) as error:
         raise ValueError("This is not a valid tournament JSON file.") from error
-    if not isinstance(value, dict) or _integer(value.get("schema_version")) != _SCHEMA_VERSION:
+    if not isinstance(value, dict) or _integer(value.get("schema_version")) not in {
+        1,
+        _SCHEMA_VERSION,
+    }:
         raise ValueError("Unsupported tournament file version.")
+    if value["schema_version"] == 1:
+        if "withdrawn" in value:
+            raise ValueError("Unsupported version 1 withdrawal field.")
+        value = {**value, "withdrawn": []}
     item = _object(
         value,
         {
@@ -139,6 +146,7 @@ def loads_tournament(contents: str) -> TournamentState:
             "progress",
             "table_labels",
             "draw_locked",
+            "withdrawn",
         },
     )
     state = TournamentState(
@@ -148,6 +156,7 @@ def loads_tournament(contents: str) -> TournamentState:
         tuple(_progress(match) for match in _list(item["progress"])),
         tuple(_table_label(table) for table in _list(item["table_labels"])),
         _boolean(item["draw_locked"]),
+        tuple(_integer(index) for index in _list(item["withdrawn"])),
     )
     validate_tournament(state)
     return state

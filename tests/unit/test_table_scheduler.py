@@ -19,6 +19,40 @@ _LARGE_PLAYER_COUNT = 32
 _CONFLICT_CHECK_SOLVER_LIMIT = 0.01
 
 
+@pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
+@pytest.mark.parametrize("count", [3, 5, 8, 17, 32])
+def test_withdrawals_allow_tournament_to_finish_without_rescheduling_players(
+    count: int, format_: str
+) -> None:
+    from tournament_state import (
+        champion_index,
+        eligible_players,
+        tournament_finished,
+        withdraw_player,
+    )
+
+    state = _state(count, 3, format_)
+    limit = 4 * count
+    for step in range(limit):
+        if tournament_finished(state):
+            assert champion_index(state) not in state.withdrawn
+            return
+        eligible = eligible_players(state)
+        if step % 3 == 0 and len(eligible) > 1:
+            state = withdraw_player(state, eligible[-1])
+        state = schedule_tables(state).state
+        for item in state.progress:
+            if item.status == "in_progress":
+                assert not set(match_players(state, item.match_id)) & set(state.withdrawn)
+        if tournament_finished(state):
+            continue
+        active = next(item for item in state.progress if item.status == "in_progress")
+        winner = match_players(state, active.match_id)[0]
+        assert winner is not None
+        state = record_result(state, active.match_id, winner)
+    pytest.fail("Tournament failed to finish after withdrawals")
+
+
 def _state(
     count: int, tables: int, tournament_format: str = "Single Elimination"
 ) -> TournamentState:

@@ -15,16 +15,21 @@ from PySide6.QtGui import (
     QShowEvent,
 )
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QDialog,
     QFileDialog,
     QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
     QSizePolicy,
     QSpacerItem,
     QStackedLayout,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -33,8 +38,11 @@ from bracket import shuffle_names
 from bracket_preview import build_preview
 from bracket_view import BracketView, _display_match_id
 from chip_tournament import ChipTournament
+from chip_tournament import champion_index as chip_champion
+from chip_tournament import eligible_players as chip_eligible
 from chip_tournament import record_result as record_chip_result
 from chip_tournament import start_tournament as start_chip_tournament
+from chip_tournament import withdraw_player as withdraw_chip_player
 from chip_view import ChipView
 from player_entry import PlayerEntry
 from table_scheduler import SchedulingResult, schedule_tables
@@ -42,11 +50,21 @@ from tournament_file import (
     ResultRecord,
     TournamentDocument,
     TournamentSnapshot,
+    WithdrawalRecord,
     read_tournament_file,
     save_document,
     undo_result,
 )
-from tournament_state import TournamentState, record_result
+from tournament_state import (
+    TournamentState,
+    champion_index,
+    eligible_players,
+    match_players,
+    record_result,
+)
+from tournament_state import (
+    withdraw_player as withdraw_bracket_player,
+)
 from ui_metrics import (
     BODY_POINT_SIZE,
     BUTTON_HEIGHT,
@@ -59,6 +77,107 @@ from ui_metrics import (
 )
 
 _SCALE_CHANGE_THRESHOLD = 0.01
+
+
+def _participant_names(state: TournamentSnapshot) -> tuple[str, ...]:
+    return (
+        state.draw.names
+        if isinstance(state, TournamentState)
+        else tuple(p.name for p in state.players)
+    )
+
+
+def _participant_status(state: TournamentSnapshot, index: int) -> str:
+    if isinstance(state, TournamentState):
+        if index in state.withdrawn:
+            return "Withdrawn"
+        eligible = eligible_players(state)
+        champion = champion_index(state)
+        assignments = {
+            item.match_id: item.table_number
+            for item in state.progress
+            if item.status == "in_progress" and index in match_players(state, item.match_id)
+        }
+    else:
+        player = state.players[index]
+        if player.withdrawn_round is not None:
+            return f"Withdrawn · {player.forfeited_chips} chips forfeited"
+        eligible = chip_eligible(state)
+        champion = chip_champion(state)
+        assignments = {
+            match.identifier: match.table_number
+            for match in state.rounds[-1].matches
+            if match.table_number is not None and index in match.players
+        }
+    if champion == index:
+        return "Champion"
+    if index not in eligible:
+        return "Eliminated"
+    if assignments:
+        identifier, table = next(iter(assignments.items()))
+        return f"Playing · {_display_match_id(identifier)} · Table {table}"
+    return "Waiting for next match"
+
+
+class _PlayersDialog(QDialog):
+    """Inspect the full roster and select a participant for withdrawal."""
+
+    def __init__(self, state: TournamentSnapshot, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.player_index: int | None = None
+        self.setWindowTitle("Players")
+        self.setMinimumSize(640, 420)
+        layout = QVBoxLayout(self)
+        self.roster = QTreeWidget()
+        self.roster.setHeaderLabels(["Player", "Status"])
+        self.roster.setRootIsDecorated(False)
+        self.roster.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.roster.setAccessibleName("Tournament participants")
+        self.roster.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.roster.header().setStretchLastSection(True)
+        self._populate(state)
+        layout.addWidget(self.roster)
+        buttons = QHBoxLayout()
+        close = QPushButton("Close")
+        close.clicked.connect(self.reject)
+        self.withdraw_button = QPushButton("Withdraw…")
+        self.withdraw_button.setEnabled(False)
+        self.withdraw_button.clicked.connect(self._choose)
+        self.roster.itemSelectionChanged.connect(self._selection_changed)
+        buttons.addStretch()
+        buttons.addWidget(close)
+        buttons.addWidget(self.withdraw_button)
+        layout.addLayout(buttons)
+        font = QFont(self.font())
+        font.setPointSizeF(BODY_POINT_SIZE * OPERATOR_DIALOG_SCALE * 0.75)
+        self.setFont(font)
+        for button in (close, self.withdraw_button):
+            button.setMinimumHeight(round(BUTTON_HEIGHT * OPERATOR_DIALOG_SCALE * 0.75))
+            button.setAutoDefault(False)
+
+    def _populate(self, state: TournamentSnapshot) -> None:
+        names = _participant_names(state)
+        eligible = (
+            eligible_players(state) if isinstance(state, TournamentState) else chip_eligible(state)
+        )
+        for index, name in enumerate(names):
+            label = f"{name} · Player {index + 1}" if names.count(name) > 1 else name
+            item = QTreeWidgetItem([label, _participant_status(state, index)])
+            item.setData(0, Qt.ItemDataRole.UserRole, index)
+            item.setData(1, Qt.ItemDataRole.UserRole, index in eligible)
+            item.setToolTip(0, label)
+            item.setToolTip(1, item.text(1))
+            self.roster.addTopLevelItem(item)
+
+    def _selection_changed(self) -> None:
+        item = self.roster.currentItem()
+        self.withdraw_button.setEnabled(bool(item and item.data(1, Qt.ItemDataRole.UserRole)))
+
+    def _choose(self) -> None:
+        item = self.roster.currentItem()
+        if item is not None and self.withdraw_button.isEnabled():
+            self.player_index = int(item.data(0, Qt.ItemDataRole.UserRole))
+            self.accept()
 
 
 class _MessageDialog(QMessageBox):
@@ -237,11 +356,13 @@ class MainMenu(QDialog):
         self.bracket_view.save_requested.connect(self._save_tournament)
         self.bracket_view.result_requested.connect(self._record_result)
         self.bracket_view.undo_requested.connect(self._undo_result)
+        self.bracket_view.players_requested.connect(self._show_players)
         self.chip_view = ChipView()
         self.chip_view.back_requested.connect(self._show_menu)
         self.chip_view.save_requested.connect(self._save_tournament)
         self.chip_view.result_requested.connect(self._record_chip_result)
         self.chip_view.undo_requested.connect(self._undo_result)
+        self.chip_view.players_requested.connect(self._show_players)
         self.pages = QStackedLayout(self)
         self.pages.setContentsMargins(0, 0, 0, 0)
         self.pages.addWidget(self.menu_page)
@@ -553,6 +674,7 @@ class MainMenu(QDialog):
             view.save_action.setEnabled(editable and not busy)
             view.undo_button.setEnabled(bool(self.document and self.document.history) and not busy)
             view.back_button.setEnabled(not busy)
+            view.players_button.setEnabled(editable and not busy)
             text = (
                 f"Tournament file: {self.tournament_path}"
                 if editable
@@ -578,14 +700,22 @@ class MainMenu(QDialog):
             or self._saving
         ):
             return
-        answer = self._confirm_action("Undo Last Result?", self._undo_description())
+        answer = self._confirm_action("Undo Last Action?", self._undo_description())
         if answer != QMessageBox.StandardButton.Yes:
             return
         assert self.tournament_path is not None
         self._commit_document(undo_result(self.document), self.tournament_path)
 
-    def _confirm_action(self, title: str, text: str) -> QMessageBox.StandardButton:
+    def _confirm_action(
+        self, title: str, text: str, *, confirm_label: str | None = None
+    ) -> QMessageBox.StandardButton:
         dialog = _MessageDialog(title, text, self)
+        if confirm_label is not None:
+            confirm = dialog.button(QMessageBox.StandardButton.Yes)
+            cancel = dialog.button(QMessageBox.StandardButton.No)
+            assert confirm is not None and cancel is not None
+            confirm.setText(confirm_label.replace("&", "&&"))
+            cancel.setText("Cancel")
         dialog.exec()
         button = dialog.clickedButton()
         answer = (
@@ -602,6 +732,12 @@ class MainMenu(QDialog):
     def _undo_description(self) -> str:
         assert self.document is not None
         record = self.document.history[-1]
+        if isinstance(record, WithdrawalRecord):
+            name = _participant_names(record.before)[record.player_index]
+            return (
+                f"Undo {name}'s withdrawal? This restores the previous participants, chips, "
+                "pairings, and table assignments. Stop any affected play before confirming."
+            )
         table = self._active_assignments(record.before)[record.match_id]
         current_box = next(
             (
@@ -615,6 +751,101 @@ class MainMenu(QDialog):
             f"Do you want to return table {table} assignment from {_display_match_id(current_box)} "
             f"back to {_display_match_id(record.match_id)}?"
         )
+
+    def _show_players(self) -> None:
+        if self.document is None or self._pending_document or self._saving:
+            return
+        dialog = _PlayersDialog(self.document.state, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.player_index is not None:
+            self._withdraw_player(dialog.player_index)
+        dialog.deleteLater()
+
+    def _withdraw_player(self, player_index: int) -> None:
+        if self.document is None or self._pending_document or self._saving:
+            return
+        state = self.document.state
+        try:
+            updated = (
+                withdraw_bracket_player(state, player_index)
+                if isinstance(state, TournamentState)
+                else withdraw_chip_player(state, player_index)
+            )
+        except ValueError as error:
+            self._show_warning("Could Not Withdraw Player", str(error))
+            return
+        name = _participant_names(state)[player_index]
+        answer = self._confirm_action(
+            f"Withdraw {name}?",
+            self._withdrawal_description(state, updated, player_index),
+            confirm_label=f"Withdraw {name}",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        candidate = TournamentDocument(
+            updated, (*self.document.history, WithdrawalRecord(player_index, state))
+        )
+        assert self.tournament_path is not None
+        if isinstance(updated, TournamentState):
+            self._pending_document = candidate
+            self._pending_path = self.tournament_path
+            self._schedule_tables()
+        else:
+            self._commit_document(candidate, self.tournament_path)
+
+    def _withdrawal_description(
+        self, before: TournamentSnapshot, after: TournamentSnapshot, player_index: int
+    ) -> str:
+        names = _participant_names(before)
+        lines = [f"{names[player_index]} will leave this tournament and will not play again."]
+        if isinstance(before, ChipTournament):
+            lines.append(
+                f"All {before.players[player_index].chips} remaining chips will be forfeited."
+            )
+        lines.extend(self._withdrawal_matches(before, after))
+        freed = self._active_assignments(before).keys() - self._active_assignments(after).keys()
+        for identifier in sorted(freed):
+            lines.append(
+                f"Table {self._active_assignments(before)[identifier]} will become available."
+            )
+        champion = (
+            champion_index(after) if isinstance(after, TournamentState) else chip_champion(after)
+        )
+        if champion is not None:
+            lines.append(f"The tournament will finish. Champion: {names[champion]}.")
+        lines.append(
+            "Completed results will remain unchanged. You can reverse this using Undo Last Action."
+        )
+        return "\n\n".join(lines)
+
+    @staticmethod
+    def _withdrawal_matches(before: TournamentSnapshot, after: TournamentSnapshot) -> list[str]:
+        names = _participant_names(before)
+        if isinstance(before, TournamentState) and isinstance(after, TournamentState):
+            previous = {item.match_id for item in before.progress if item.status != "in_progress"}
+            changes = [
+                (item.match_id, item.winner_index)
+                for item in after.progress
+                if item.match_id not in previous and item.status in {"forfeit", "no_contest"}
+            ]
+        elif isinstance(before, ChipTournament) and isinstance(after, ChipTournament):
+            old = {match.identifier: match for match in before.rounds[-1].matches}
+            changes = [
+                (match.identifier, match.winner_index)
+                for match in after.rounds[len(before.rounds) - 1].matches
+                if old[match.identifier].winner_index is None
+                and match.disposition in {"forfeit", "cancelled"}
+            ]
+        else:
+            return []
+        lines = [
+            f"{names[winner]} will win {_display_match_id(identifier)} by forfeit."
+            if winner is not None
+            else f"{_display_match_id(identifier)} will close without a winner."
+            for identifier, winner in changes
+        ]
+        return lines or [
+            "The player's next opponent will advance by forfeit once the matchup is determined."
+        ]
 
     @staticmethod
     def _active_assignments(state: TournamentSnapshot) -> dict[str, int]:

@@ -39,6 +39,7 @@ from tournament_state import (
     champion_index,
     match_players,
     resolved_outcomes,
+    tournament_finished,
     validate_tournament,
 )
 from ui_metrics import (
@@ -279,6 +280,7 @@ class BracketView(QWidget):
     save_requested = Signal()
     result_requested = Signal(str, int)
     undo_requested = Signal()
+    players_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -343,7 +345,10 @@ class BracketView(QWidget):
         self.save_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.save_action.triggered.connect(self.save_requested.emit)
         self.addAction(self.save_action)
-        self.undo_button = QPushButton("&Undo Last Result")
+        self.players_button = QPushButton("&Players…")
+        self.players_button.setAutoDefault(False)
+        self.players_button.clicked.connect(self.players_requested.emit)
+        self.undo_button = QPushButton("&Undo Last Action")
         self.undo_button.setAutoDefault(False)
         self.undo_button.setEnabled(False)
         self.undo_button.clicked.connect(self.undo_requested.emit)
@@ -363,6 +368,7 @@ class BracketView(QWidget):
         layout.addWidget(self.graphics, 1)
         actions = QHBoxLayout()
         actions.addWidget(self.undo_button)
+        actions.addWidget(self.players_button)
         actions.addWidget(self.back_button)
         layout.addLayout(actions)
         self._connect_keyboard()
@@ -376,7 +382,7 @@ class BracketView(QWidget):
         self._page_layout.setContentsMargins(margin, margin, margin, margin)
         self._page_layout.setSpacing(round(LAYOUT_SPACING * scale))
         self.status_label.setMinimumHeight(round(32 * scale))
-        for button in [self.undo_button, self.back_button]:
+        for button in [self.undo_button, self.players_button, self.back_button]:
             button.setMinimumHeight(round(BUTTON_HEIGHT * scale))
         self.zoom_slider.setMinimumWidth(round(120 * scale))
         self.zoom_slider.setMaximumWidth(round(240 * scale))
@@ -401,14 +407,15 @@ class BracketView(QWidget):
         self.zoom_slider.setValue(_DEFAULT_ZOOM)
 
     def _connect_keyboard(self) -> None:
-        for button in [self.undo_button, self.back_button]:
+        for button in [self.undo_button, self.players_button, self.back_button]:
             self._button_shortcuts(button)
         undo = QShortcut(QKeySequence(QKeySequence.StandardKey.Undo), self)
         undo.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         undo.activated.connect(self.undo_button.click)
         self.setTabOrder(self.zoom_slider, self.graphics)
         self.setTabOrder(self.graphics, self.undo_button)
-        self.setTabOrder(self.undo_button, self.back_button)
+        self.setTabOrder(self.undo_button, self.players_button)
+        self.setTabOrder(self.players_button, self.back_button)
         self.setTabOrder(self.back_button, self.zoom_slider)
 
     def _button_shortcuts(self, button: QPushButton) -> None:
@@ -466,10 +473,15 @@ class BracketView(QWidget):
         self.graphics.verticalScrollBar().setValue(0)
         self.graphics._refresh_headings()
         self.set_scheduling(self.scheduling)
+        self._show_completion()
+
+    def _show_completion(self) -> None:
         if self.tournament is not None:
             champion = champion_index(self.tournament)
             if champion is not None:
                 self.status_label.setText(f"Champion: {self.tournament.draw.names[champion]}")
+            elif tournament_finished(self.tournament):
+                self.status_label.setText("Tournament finished · No champion")
 
     def set_scheduling(self, busy: bool) -> None:
         """Disable result entry while a scheduling snapshot is being computed."""
@@ -565,14 +577,21 @@ class BracketView(QWidget):
     def _slot_label(self, source: Source) -> str:
         assert self.draw is not None
         if source.player_index is not None:
-            return self.draw.names[source.player_index]
+            return self._player_label(source.player_index)
         if source.match_id is not None:
             if source.match_id in self.outcomes:
                 player_index = self.outcomes[source.match_id][int(source.loser)]
-                return self.draw.names[player_index] if player_index is not None else "Bye"
+                return self._player_label(player_index) if player_index is not None else "Bye"
             outcome = "Loser" if source.loser else "Winner"
             return f"{outcome} of {_display_match_id(source.match_id)}"
         return "Bye"
+
+    def _player_label(self, player_index: int) -> str:
+        assert self.draw is not None
+        name = self.draw.names[player_index]
+        if self.tournament is not None and player_index in self.tournament.withdrawn:
+            return f"{name} · Withdrawn"
+        return name
 
     def _card(self, match: PreviewMatch, rectangle: QRectF) -> None:
         self.match_rects[match.identifier] = rectangle
@@ -643,6 +662,11 @@ class BracketView(QWidget):
     def _match_note(self, match: PreviewMatch) -> str:
         if self.tournament is not None:
             for item in self.tournament.progress:
+                if item.match_id == match.identifier and item.status == "forfeit":
+                    assert item.winner_index is not None
+                    return f"Forfeit · {self.tournament.draw.names[item.winner_index]} advances"
+                if item.match_id == match.identifier and item.status == "no_contest":
+                    return "No contest · No eligible participants"
                 if item.match_id == match.identifier and item.status == "completed":
                     assert item.winner_index is not None
                     return f"Winner: {self.tournament.draw.names[item.winner_index]}"

@@ -48,6 +48,7 @@ class TournamentState:
     progress: tuple[MatchProgress, ...] = ()
     table_labels: tuple[TableLabel, ...] = ()
     draw_locked: bool = False
+    withdrawn: tuple[int, ...] = ()
 
 
 def _valid_number(value: int | None, maximum: int) -> bool:
@@ -93,7 +94,7 @@ def _progress_by_id(state: TournamentState) -> dict[str, MatchProgress]:
     for item in state.progress:
         if item.match_id not in identifiers or item.match_id in progress:
             raise ValueError("Match progress must reference distinct, existing matches.")
-        if item.status not in {"pending", "in_progress", "completed"}:
+        if item.status not in {"pending", "in_progress", "completed", "forfeit", "no_contest"}:
             raise ValueError("Unknown match status.")
         if item.status != "pending" and not state.draw_locked:
             raise ValueError("The draw must be locked once a match starts.")
@@ -144,7 +145,9 @@ def resolved_outcomes(state: TournamentState) -> dict[str, Outcome]:
         ready = _ready(match, outcomes, state.draw)
         players = tuple(_resolve(source, outcomes) for source in match.slots)
         present = [player for player in players if player is not None]
-        if item.status != "pending" and (not ready or len(present) != len(match.slots)):
+        if item.status in {"in_progress", "completed"} and (
+            not ready or len(present) != len(match.slots)
+        ):
             raise ValueError(
                 f"Match {match.identifier} cannot start before both players are ready."
             )
@@ -159,11 +162,35 @@ def resolved_outcomes(state: TournamentState) -> dict[str, Outcome]:
                 item.winner_index,
                 next(player for player in present if player != item.winner_index),
             )
+        elif item.status in {"forfeit", "no_contest"}:
+            _validate_forfeit(item, present, ready, state)
+            outcomes[match.identifier] = (item.winner_index, None)
         elif item.status == "in_progress":
+            if any(player in state.withdrawn for player in present):
+                raise ValueError("Withdrawn players cannot occupy a table.")
             _validate_active(item, state, occupied)
-        elif ready and len(present) < len(match.slots):
-            outcomes[match.identifier] = (present[0] if present else None, None)
+        elif ready:
+            if any(source.empty for source in match.slots):
+                outcomes[match.identifier] = (present[0] if present else None, None)
+                continue
+            eligible = [player for player in present if player not in state.withdrawn]
+            if len(eligible) < len(match.slots):
+                outcomes[match.identifier] = (eligible[0] if eligible else None, None)
     return outcomes
+
+
+def _validate_forfeit(
+    item: MatchProgress, present: list[int], ready: bool, state: TournamentState
+) -> None:
+    if not ready or item.table_number is not None or not state.withdrawn:
+        raise ValueError("Invalid automatic match resolution.")
+    if item.status == "no_contest":
+        if item.winner_index is not None or any(p not in state.withdrawn for p in present):
+            raise ValueError("A match without a winner cannot contain eligible players.")
+    elif type(item.winner_index) is not int or item.winner_index not in present:
+        raise ValueError("A forfeit winner must be a participant.")
+    elif any(p != item.winner_index and p not in state.withdrawn for p in present):
+        raise ValueError("A forfeit cannot discard an eligible opponent.")
 
 
 def validate_tournament(state: TournamentState) -> None:
@@ -175,6 +202,11 @@ def validate_tournament(state: TournamentState) -> None:
     if type(state.draw_locked) is not bool:
         raise ValueError("The draw-lock flag must be true or false.")
     _validate_tables(state)
+    if len(set(state.withdrawn)) != len(state.withdrawn) or any(
+        type(index) is not int or not 0 <= index < len(state.draw.names)
+        for index in state.withdrawn
+    ):
+        raise ValueError("Invalid withdrawn participant indices.")
     resolved_outcomes(state)
 
 
@@ -213,6 +245,7 @@ def record_result(state: TournamentState, match_id: str, winner_index: int) -> T
     result = replace(
         state, progress=tuple(completed if item == active else item for item in state.progress)
     )
+    result = _settle_withdrawals(result)
     validate_tournament(result)
     return result
 
@@ -229,3 +262,79 @@ def champion_index(state: TournamentState) -> int | None:
         if outcomes["GF"][0] == _resolve(final.slots[0], outcomes):
             return outcomes["GF"][0]
     return None
+
+
+def tournament_finished(state: TournamentState) -> bool:
+    """Distinguish an unfinished tournament from completion without a winner."""
+    outcomes = resolved_outcomes(state)
+    if state.draw.tournament_format == "Single Elimination":
+        return state.draw.matches[-1].identifier in outcomes
+    return "RESET" in outcomes or (
+        "GF" in outcomes
+        and not _ready(
+            next(m for m in state.draw.matches if m.identifier == "RESET"), outcomes, state.draw
+        )
+    )
+
+
+def eligible_players(state: TournamentState) -> tuple[int, ...]:
+    """Return stable indices of participants who have not left or been eliminated."""
+    if tournament_finished(state):
+        return ()
+    losses: Counter[int] = Counter()
+    for winner, loser in resolved_outcomes(state).values():
+        if winner is not None and loser is not None:
+            losses[loser] += 1
+    limit = 1 if state.draw.tournament_format == "Single Elimination" else 2
+    return tuple(
+        index
+        for index in range(len(state.draw.names))
+        if index not in state.withdrawn and losses[index] < limit
+    )
+
+
+def _settle_withdrawals(state: TournamentState) -> TournamentState:
+    if not state.withdrawn:
+        return state
+    outcomes = resolved_outcomes(state)
+    progress = {item.match_id: item for item in state.progress}
+    for match in state.draw.matches:
+        if (
+            match.identifier in progress
+            or match.identifier not in outcomes
+            or any(source.empty for source in match.slots)
+        ):
+            continue
+        players = [_resolve(source, outcomes) for source in match.slots]
+        affected = any(player in state.withdrawn for player in players) or any(
+            source.match_id in progress
+            and progress[source.match_id].status in {"forfeit", "no_contest"}
+            and _resolve(source, outcomes) is None
+            for source in match.slots
+        )
+        if affected:
+            winner = outcomes[match.identifier][0]
+            progress[match.identifier] = MatchProgress(
+                match.identifier, "forfeit" if winner is not None else "no_contest", winner
+            )
+    return replace(state, progress=tuple(progress.values()))
+
+
+def withdraw_player(state: TournamentState, player_index: int) -> TournamentState:
+    """Withdraw one eligible participant and resolve resulting forfeits atomically."""
+    validate_tournament(state)
+    if type(player_index) is not int or player_index not in eligible_players(state):
+        raise ValueError("Choose a participant who is still competing.")
+    progress = tuple(
+        item
+        for item in state.progress
+        if not (
+            item.status == "in_progress" and player_index in match_players(state, item.match_id)
+        )
+    )
+    updated = replace(
+        state, withdrawn=(*state.withdrawn, player_index), progress=progress, draw_locked=True
+    )
+    updated = _settle_withdrawals(updated)
+    validate_tournament(updated)
+    return updated

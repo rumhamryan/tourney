@@ -102,10 +102,32 @@ next round's pairings automatically.
 
 ## Correct a result
 
-If you picked the wrong winner, click **Undo Last Result** or press **Ctrl+Z**.
+If you picked the wrong winner, click **Undo Last Action** or press **Ctrl+Z**.
 Review the confirmation: it shows which table assignment will be restored.
 Stop any affected play before confirming, since undo can bring an earlier
 match back onto a table.
+
+## Withdraw a player
+
+If someone needs to leave, click **Players…**, select their name, and click
+**Withdraw…**. Review the confirmation before withdrawing them: it explains
+which match will end by forfeit, which table will become available, and whether
+the withdrawal will decide the champion. Cancel leaves the tournament unchanged.
+
+In single and double elimination, the player's completed results stay recorded.
+Their opponent advances by **forfeit** when the next matchup is determined.
+A withdrawn player will not be assigned another match in either bracket.
+
+In a chip tournament, withdrawal forfeits **all remaining chips**. An unfinished
+opponent wins by forfeit without losing chips. Other pairings stay intact, and
+the withdrawn player is excluded from future rounds. When only one player with
+chips remains, the tournament ends and that player is the champion.
+
+The player remains visible as **Withdrawn**, distinct from **Eliminated**.
+Withdrawals save automatically. To correct an accidental withdrawal, use
+**Undo Last Action**; if other actions followed it, undo those first. Undo
+restores the previous chips, pairings, and table assignments, so stop affected
+play before confirming. There is no separate reinstatement action.
 
 ## Stop and resume later
 
@@ -129,7 +151,7 @@ you move the event to another computer.
 | Add a player in elimination setup | Enter in the name field |
 | Enter a chip player | Enter in the name field moves to chips; Enter in the chip field adds the player |
 | Remove selected players in setup | Delete while the player list has focus |
-| Undo the last result | Ctrl+Z |
+| Undo the last action (result or withdrawal) | Ctrl+Z |
 | Save the tournament under another name | Ctrl+Shift+S |
 | Load a tournament from the main menu | Ctrl+O |
 | Leave a winner dialog without recording a result | Escape |

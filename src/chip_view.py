@@ -130,7 +130,14 @@ class _MatchCard(QPushButton):
         header.addWidget(_label(match.identifier, bold=True))
         header.addStretch()
         badge = _label(
-            f"Table {match.table_number}" if match.table_number else "Waiting", bold=True
+            f"Table {match.table_number}"
+            if match.table_number
+            else "Forfeit"
+            if match.disposition == "forfeit"
+            else "Cancelled"
+            if match.disposition == "cancelled"
+            else "Waiting",
+            bold=True,
         )
         if match.table_number is not None:
             color = (
@@ -147,7 +154,7 @@ class _MatchCard(QPushButton):
             label.setMinimumWidth(0)
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             layout.addWidget(label)
-        layout.addWidget(_label("In progress" if match.table_number else "Waiting for a table"))
+        layout.addWidget(_label(self._match_status(state, match)))
         self.setEnabled(match.table_number is not None)
         self.setCursor(
             Qt.CursorShape.PointingHandCursor if self.isEnabled() else Qt.CursorShape.ArrowCursor
@@ -156,6 +163,15 @@ class _MatchCard(QPushButton):
             f"{match.identifier}, {badge.text()}, "
             + " versus ".join(label.text() for label in self.player_labels)
         )
+
+    @staticmethod
+    def _match_status(state: ChipTournament, match: ChipMatch) -> str:
+        if match.disposition == "forfeit":
+            loser = next(index for index in match.players if index != match.winner_index)
+            return f"Forfeit · {state.players[loser].name} withdrew"
+        if match.disposition == "cancelled":
+            return "Cancelled · Tournament finished"
+        return "In progress" if match.table_number else "Waiting for a table"
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
@@ -172,6 +188,7 @@ class ChipView(QWidget):
     save_requested = Signal()
     result_requested = Signal(str, int)
     undo_requested = Signal()
+    players_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -188,7 +205,9 @@ class ChipView(QWidget):
         self.file_label.setWordWrap(True)
         self.status_label.setWordWrap(True)
         self.back_button = QPushButton("&Back to Menu")
-        self.undo_button = QPushButton("&Undo Last Result")
+        self.players_button = QPushButton("&Players…")
+        self.players_button.clicked.connect(self.players_requested.emit)
+        self.undo_button = QPushButton("&Undo Last Action")
         self.undo_button.setEnabled(False)
         self.undo_button.clicked.connect(self.undo_requested.emit)
         self.back_button.clicked.connect(self.back_requested.emit)
@@ -211,6 +230,7 @@ class ChipView(QWidget):
         self._layout.addWidget(self.splitter, 1)
         footer = QHBoxLayout()
         footer.addWidget(self.undo_button)
+        footer.addWidget(self.players_button)
         footer.addWidget(self.back_button)
         self._layout.addLayout(footer)
 
@@ -252,7 +272,7 @@ class ChipView(QWidget):
         self.splitter.addWidget(pane)
 
     def _connect_keyboard(self) -> None:
-        for button in [self.undo_button, self.back_button]:
+        for button in [self.undo_button, self.players_button, self.back_button]:
             _keyboard_button(button)
         self.save_action = QAction("Save As…", self)
         self.save_action.setShortcut(QKeySequence(QKeySequence.StandardKey.SaveAs))
@@ -276,7 +296,7 @@ class ChipView(QWidget):
         self._layout.setSpacing(round(LAYOUT_SPACING * scale))
         self.leaderboard_pane.setMinimumWidth(round(240 * scale))
         self.match_scroll.setMinimumWidth(round(400 * scale))
-        for button in [self.undo_button, self.back_button]:
+        for button in [self.undo_button, self.players_button, self.back_button]:
             button.setMinimumHeight(round(BUTTON_HEIGHT * scale))
         for card in self.match_cards.values():
             card.setMinimumWidth(round(_CARD_WIDTH * scale))
@@ -312,11 +332,17 @@ class ChipView(QWidget):
         ordered = sorted(range(len(state.players)), key=lambda index: -state.players[index].chips)
         for index in ordered:
             player = state.players[index]
-            name = f"{player.name} · Eliminated" if player.chips == 0 else player.name
+            status = (
+                "Withdrawn"
+                if player.withdrawn_round is not None
+                else "Eliminated"
+                if player.chips == 0
+                else f"{player.chips} chips remaining"
+            )
+            name = f"{player.name} · {status}" if player.chips == 0 else player.name
             item = QTreeWidgetItem([name, str(player.chips)])
             item.setData(0, Qt.ItemDataRole.UserRole, index)
             item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            status = "Eliminated" if player.chips == 0 else f"{player.chips} chips remaining"
             item.setToolTip(0, f"{player.name} · {status}")
             if player.chips == 0:
                 brush = self.palette().placeholderText()
@@ -336,7 +362,7 @@ class ChipView(QWidget):
             card.deleteLater()
         self.match_cards.clear()
         for match in state.rounds[-1].matches:
-            if match.winner_index is not None:
+            if match.winner_index is not None and match.disposition != "forfeit":
                 continue
             card = _MatchCard(state, match, self._match_content)
             card.clicked.connect(
