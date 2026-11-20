@@ -1,8 +1,11 @@
 """Immutable, round-based chip tournaments with random pairings and fair byes."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from random import choice, shuffle
+from time import time_ns
+
+from tournament_state import _validate_timing
 
 MAX_CHIPS = 10
 
@@ -29,6 +32,9 @@ class ChipMatch:
     table_number: int | None = None
     winner_index: int | None = None
     disposition: str = "played"
+    # Timing metadata does not affect replayed results or scheduling identity.
+    started_at_ms: int | None = field(default=None, compare=False)
+    finished_at_ms: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -107,7 +113,14 @@ def _validate_participants(round_: ChipRound, chips: list[int], byes: list[int])
         raise ValueError("Every surviving player must appear exactly once per round.")
 
 
+def _validate_match_timing(match: ChipMatch) -> None:
+    _validate_timing(match.started_at_ms, match.finished_at_ms)
+    if match.table_number is not None and match.finished_at_ms is not None:
+        raise ValueError("An active match cannot have a finish timestamp.")
+
+
 def _validate_match(match: ChipMatch, chips: list[int], tables: set[int], table_count: int) -> None:
+    _validate_match_timing(match)
     if match.disposition not in {"played", "forfeit", "cancelled"}:
         raise ValueError("Unknown match disposition.")
     if match.disposition == "cancelled":
@@ -229,7 +242,7 @@ def _dispatch(state: ChipTournament) -> ChipTournament:
             break
         while table in occupied:
             table += 1
-        matches[index] = replace(match, table_number=table)
+        matches[index] = replace(match, table_number=table, started_at_ms=time_ns() // 1_000_000)
         occupied.add(table)
     return replace(state, rounds=(*state.rounds[:-1], replace(round_, matches=tuple(matches))))
 
@@ -294,7 +307,14 @@ def record_result(state: ChipTournament, match_id: str, winner_index: int) -> Ch
     loser = next(player for player in match.players if player != winner_index)
     players = list(state.players)
     players[loser] = replace(players[loser], chips=players[loser].chips - 1)
-    completed = replace(match, winner_index=winner_index, table_number=None)
+    completed = replace(
+        match,
+        winner_index=winner_index,
+        table_number=None,
+        finished_at_ms=max(match.started_at_ms, time_ns() // 1_000_000)
+        if match.started_at_ms is not None
+        else None,
+    )
     matches = tuple(completed if item == match else item for item in round_.matches)
     result = replace(
         state, players=tuple(players), rounds=(*state.rounds[:-1], replace(round_, matches=matches))
@@ -329,7 +349,14 @@ def _withdrawal_state(state: ChipTournament, player_index: int) -> ChipTournamen
     )
     if tournament_finished(updated):
         matches = tuple(
-            replace(match, table_number=None, disposition="cancelled")
+            replace(
+                match,
+                table_number=None,
+                disposition="cancelled",
+                finished_at_ms=max(match.started_at_ms, time_ns() // 1_000_000)
+                if match.started_at_ms is not None
+                else None,
+            )
             if match.winner_index is None
             else match
             for match in matches
@@ -345,4 +372,12 @@ def _withdraw_match(match: ChipMatch, player_index: int) -> ChipMatch:
     if player_index not in match.players or match.winner_index is not None:
         return match
     winner = next(index for index in match.players if index != player_index)
-    return replace(match, winner_index=winner, table_number=None, disposition="forfeit")
+    return replace(
+        match,
+        winner_index=winner,
+        table_number=None,
+        disposition="forfeit",
+        finished_at_ms=max(match.started_at_ms, time_ns() // 1_000_000)
+        if match.started_at_ms is not None
+        else None,
+    )

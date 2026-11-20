@@ -2737,3 +2737,55 @@ def test_switching_pages_keeps_the_user_selected_window_size(
     assert menu.size() == expected_size
     menu.bracket_view.back_button.click()
     assert menu.size() == expected_size
+
+
+@pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
+def test_card_timer_updates_and_freezes_after_result(
+    application: QApplication, format_: str
+) -> None:
+    from table_scheduler import schedule_tables
+    from tournament_state import record_result
+
+    draw = build_preview(["A", "B"], format_)
+    with patch("table_scheduler.time_ns", return_value=1_000_000_000_000):
+        state = schedule_tables(TournamentState(draw, draw.names, 1)).state
+    view = BracketView()
+    with patch("tournament_state.time_ns", return_value=1_065_000_000_000):
+        view.show_tournament(state)
+        item, rectangle, _ = view._timer_items[0]
+        assert item.toPlainText() == "01:05"
+        assert rectangle.contains(item.sceneBoundingRect())
+        active = state.progress[0]
+        winner = match_players(state, active.match_id)[0]
+        assert winner is not None
+        finished = record_result(state, active.match_id, winner)
+    with patch("tournament_state.time_ns", return_value=2_000_000_000_000):
+        view.show_tournament(finished)
+        view._refresh_timers()
+        assert view._timer_items[0][0].toPlainText() == "01:05"
+        view.show_tournament(state)
+        assert view._timer_items[0][0].toPlainText() == "16:40"
+    view.show_draw(draw, 1)
+    assert not view._timer_items
+    view.close()
+
+
+def test_chip_card_timer_preserves_completed_card_removal(application: QApplication) -> None:
+    from chip_tournament import start_tournament
+    from chip_view import ChipView
+
+    with patch("chip_tournament.time_ns", return_value=1_000_000_000_000):
+        state = start_tournament(["A", "B", "C", "D"], [2] * 4, 1)
+    active = next(match for match in state.rounds[0].matches if match.table_number is not None)
+    view = ChipView()
+    with patch("tournament_state.time_ns", return_value=1_065_000_000_000):
+        view.show_tournament(state)
+        assert view.match_cards[active.identifier].timer_label.text() == "01:05"
+    with patch("tournament_state.time_ns", return_value=1_066_000_000_000):
+        view._refresh_timers()
+        assert view.match_cards[active.identifier].timer_label.text() == "01:06"
+    with patch("chip_tournament.time_ns", return_value=1_066_000_000_000):
+        completed = record_chip_result(state, active.identifier, active.players[0])
+    view.show_tournament(completed)
+    assert active.identifier not in view.match_cards
+    view.close()

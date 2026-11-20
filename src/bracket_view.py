@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -34,8 +34,10 @@ from PySide6.QtWidgets import (
 
 from bracket_preview import Draw, PreviewMatch, Source
 from tournament_state import (
+    MatchProgress,
     Outcome,
     TournamentState,
+    _timer_text,
     champion_index,
     match_players,
     resolved_outcomes,
@@ -293,6 +295,8 @@ class BracketView(QWidget):
         self.match_rects: dict[str, QRectF] = {}
         self._card_width = float(_CARD_WIDTH)
         self._card_height = float(_CARD_HEIGHT)
+        self._timer_items: list[tuple[QGraphicsTextItem, QRectF, MatchProgress]] = []
+        self._start_clock()
         self.summary_label = QLabel()
         self.summary_label.setWordWrap(True)
         self.status_label = QLabel()
@@ -310,6 +314,11 @@ class BracketView(QWidget):
         self._build_actions()
         self._build_zoom_controls()
         self._build_layout()
+
+    def _start_clock(self) -> None:
+        self._clock = QTimer(self)
+        self._clock.timeout.connect(self._refresh_timers)
+        self._clock.start(250)
 
     def _build_zoom_controls(self) -> None:
         self._window_scale = 1.0
@@ -457,6 +466,7 @@ class BracketView(QWidget):
             f"{draw.tournament_format} · {len(draw.names)} players · {table_count} {table_word}"
         )
         self._measure_cards()
+        self._timer_items.clear()
         self.scene.clear()
         self.scene.setBackgroundBrush(self.palette().brush(QPalette.ColorRole.Window))
         self.match_rects.clear()
@@ -504,7 +514,7 @@ class BracketView(QWidget):
     def _measure_cards(self) -> None:
         font = QFont(self.font())
         font.setPointSize(BODY_POINT_SIZE)
-        self._card_height = max(_CARD_HEIGHT, 136 + 2 * QFontMetrics(font).lineSpacing())
+        self._card_height = max(_CARD_HEIGHT, 136 + 2 * QFontMetrics(font).lineSpacing()) + 32
         font.setBold(True)
         metrics = QFontMetrics(font)
         self._card_width = max(
@@ -615,6 +625,28 @@ class BracketView(QWidget):
         for source, offset in zip(match.slots, [44, 80], strict=True):
             self._card_text(self._slot_label(source), origin + QPointF(12, offset))
         self._card_note(self._match_note(match), origin + QPointF(12, 116))
+        self._timer_badge(match.identifier, rectangle)
+
+    def _timer_badge(self, match_id: str, rectangle: QRectF) -> None:
+        if self.tournament is None:
+            return
+        progress = next(
+            (item for item in self.tournament.progress if item.match_id == match_id), None
+        )
+        if progress is None or progress.started_at_ms is None:
+            return
+        item = self._text("", rectangle.bottomRight(), color_role=QPalette.ColorRole.Text)
+        item.setToolTip("Match duration (minutes:seconds)")
+        self._timer_items.append((item, rectangle, progress))
+        self._refresh_timers()
+
+    def _refresh_timers(self) -> None:
+        for item, rectangle, progress in self._timer_items:
+            item.setPlainText(_timer_text(progress.started_at_ms, progress.finished_at_ms))
+            item.setPos(
+                rectangle.right() - 12 - item.boundingRect().width(),
+                rectangle.bottom() - 8 - item.boundingRect().height(),
+            )
 
     def _table_badge(self, match: PreviewMatch, rectangle: QRectF) -> None:
         if self.tournament is None:

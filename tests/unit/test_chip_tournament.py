@@ -43,6 +43,8 @@ def test_withdrawal_forfeits_all_chips_and_preserves_other_play() -> None:
     assert updated.players[1].chips == state.players[1].chips
     match = updated.rounds[0].matches[0]
     assert match.disposition == "forfeit"
+    assert match.started_at_ms is not None
+    assert match.finished_at_ms is not None
     assert match.winner_index == 1
     assert match.table_number is None
     assert updated.rounds[0].matches[1] == state.rounds[0].matches[1]
@@ -217,3 +219,20 @@ def test_resume_preserves_draw_and_running_tables() -> None:
         resumed = resume_tournament(state)
     shuffled.assert_not_called()
     assert resumed == state
+
+
+def test_timer_waits_for_table_and_completed_time_survives_dispatch() -> None:
+    started, finished = 1_000_000, 1_065_000
+    with patch("chip_tournament.time_ns", return_value=started * 1_000_000):
+        state = start_tournament(["A", "B", "C", "D"], [2] * 4, 1)
+    first, waiting = state.rounds[0].matches
+    assert first.started_at_ms == started
+    assert waiting.started_at_ms is None
+    assert resume_tournament(state) == state
+    with patch("chip_tournament.time_ns", return_value=finished * 1_000_000):
+        updated = record_result(state, first.identifier, first.players[0])
+    completed, dispatched = updated.rounds[0].matches
+    assert completed.started_at_ms == first.started_at_ms
+    assert completed.finished_at_ms == finished
+    assert dispatched.started_at_ms == finished
+    assert dispatched.finished_at_ms is None

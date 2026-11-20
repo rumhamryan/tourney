@@ -46,6 +46,10 @@ def test_scheduled_results_round_trip_without_solver_metadata() -> None:
     resumed = schedule_tables(completed).state
     contents = dumps_tournament(resumed)
     assert loads_tournament(contents) == resumed
+    restored = loads_tournament(contents)
+    assert [(item.started_at_ms, item.finished_at_ms) for item in restored.progress] == [
+        (item.started_at_ms, item.finished_at_ms) for item in resumed.progress
+    ]
     assert json.loads(contents)["schema_version"] == _CURRENT_SCHEMA_VERSION
     assert "algorithm" not in json.loads(contents)
     assert resumed.table_labels == state.table_labels
@@ -196,3 +200,11 @@ def test_round_trip_at_every_point_in_tournament(
     draw = build_preview(["Repeated name"] * count, tournament_format)
     for snapshot in _snapshots(draw, lower_wins):
         assert loads_tournament(dumps_tournament(snapshot)) == snapshot
+
+
+def test_legacy_snapshot_without_timestamps_loads(state: TournamentState) -> None:
+    payload = json.loads(dumps_tournament(state))
+    for item in payload["progress"]:
+        del item["started_at_ms"]
+        del item["finished_at_ms"]
+    assert loads_tournament(json.dumps(payload)) == state

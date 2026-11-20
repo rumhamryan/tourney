@@ -1,6 +1,6 @@
 """A live chip leaderboard beside a responsive grid of round matchups."""
 
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QFont, QFontMetrics, QKeySequence, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from chip_tournament import ChipMatch, ChipTournament, champion_index, validate_tournament
+from tournament_state import _timer_text
 from ui_metrics import (
     BODY_POINT_SIZE,
     BUTTON_HEIGHT,
@@ -154,7 +155,7 @@ class _MatchCard(QPushButton):
             label.setMinimumWidth(0)
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             layout.addWidget(label)
-        layout.addWidget(_label(self._match_status(state, match)))
+        self._build_footer(state, match, layout)
         self.setEnabled(match.table_number is not None)
         self.setCursor(
             Qt.CursorShape.PointingHandCursor if self.isEnabled() else Qt.CursorShape.ArrowCursor
@@ -162,6 +163,25 @@ class _MatchCard(QPushButton):
         self.setAccessibleName(
             f"{match.identifier}, {badge.text()}, "
             + " versus ".join(label.text() for label in self.player_labels)
+        )
+
+    def _build_footer(self, state: ChipTournament, match: ChipMatch, layout: QVBoxLayout) -> None:
+        footer = QHBoxLayout()
+        footer.addWidget(_label(self._match_status(state, match)))
+        footer.addStretch()
+        self.timer_label = _label("")
+        self.timer_label.setToolTip("Match duration (minutes:seconds)")
+        footer.addWidget(self.timer_label, 0, Qt.AlignmentFlag.AlignRight)
+        layout.addLayout(footer)
+        self._match = match
+        self._refresh_timer()
+
+    def _refresh_timer(self) -> None:
+        match = self._match
+        self.timer_label.setText(
+            _timer_text(match.started_at_ms, match.finished_at_ms)
+            if match.started_at_ms is not None
+            else ""
         )
 
     @staticmethod
@@ -213,6 +233,13 @@ class ChipView(QWidget):
         self.back_button.clicked.connect(self.back_requested.emit)
         self._build_layout()
         self._connect_keyboard()
+        self._clock = QTimer(self)
+        self._clock.timeout.connect(self._refresh_timers)
+        self._clock.start(250)
+
+    def _refresh_timers(self) -> None:
+        for card in self.match_cards.values():
+            card._refresh_timer()
 
     def _build_layout(self) -> None:
         self._layout = QVBoxLayout(self)

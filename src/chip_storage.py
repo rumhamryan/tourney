@@ -35,7 +35,20 @@ def _player(value: object) -> ChipPlayer:
 
 
 def _match(value: object) -> ChipMatch:
-    item = _object(value, {"identifier", "players", "table_number", "winner_index", "disposition"})
+    if isinstance(value, dict):
+        value = {"started_at_ms": None, "finished_at_ms": None, **value}
+    item = _object(
+        value,
+        {
+            "identifier",
+            "players",
+            "table_number",
+            "winner_index",
+            "disposition",
+            "started_at_ms",
+            "finished_at_ms",
+        },
+    )
     players = _list(item["players"])
     if len(players) != _MATCH_PLAYERS:
         raise ValueError("Each matchup must contain two players.")
@@ -45,6 +58,8 @@ def _match(value: object) -> ChipMatch:
         _optional_integer(item["table_number"]),
         _optional_integer(item["winner_index"]),
         _string(item["disposition"]),
+        _optional_integer(item["started_at_ms"]),
+        _optional_integer(item["finished_at_ms"]),
     )
 
 
@@ -96,7 +111,20 @@ def _upgrade_legacy(item: dict[str, object]) -> dict[str, object]:
     for value in _list(item["rounds"]):
         round_ = _object(value, {"number", "matches", "bye_index"})
         for match_value in _list(round_["matches"]):
-            match = _object(match_value, {"identifier", "players", "table_number", "winner_index"})
+            if isinstance(match_value, dict):
+                match_value.setdefault("started_at_ms", None)
+                match_value.setdefault("finished_at_ms", None)
+            match = _object(
+                match_value,
+                {
+                    "identifier",
+                    "players",
+                    "table_number",
+                    "winner_index",
+                    "started_at_ms",
+                    "finished_at_ms",
+                },
+            )
             match["disposition"] = "played"
     return item
 

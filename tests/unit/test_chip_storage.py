@@ -35,6 +35,16 @@ def test_round_trip_preserves_every_round_result_and_assignment(players: int) ->
     while True:
         contents = dumps_tournament(state)
         assert loads_tournament(contents) == state
+        restored = loads_tournament(contents)
+        assert [
+            (match.started_at_ms, match.finished_at_ms)
+            for round_ in restored.rounds
+            for match in round_.matches
+        ] == [
+            (match.started_at_ms, match.finished_at_ms)
+            for round_ in state.rounds
+            for match in round_.matches
+        ]
         assert "Zoë 李" in contents
         if champion_index(state) is not None:
             break
@@ -170,3 +180,15 @@ def test_file_read_errors_propagate_without_a_snapshot() -> None:
         pytest.raises(OSError),
     ):
         load_tournament(Path("chip.json"))
+
+
+def test_legacy_chip_snapshot_without_timestamps_loads() -> None:
+    state = start_tournament(["A", "B"], [2, 2], 1)
+    payload = json.loads(dumps_tournament(state))
+    for round_ in payload["rounds"]:
+        for item in round_["matches"]:
+            del item["started_at_ms"]
+            del item["finished_at_ms"]
+    restored = loads_tournament(json.dumps(payload))
+    assert restored.rounds[0].matches[0].started_at_ms is None
+    assert restored.players == state.players

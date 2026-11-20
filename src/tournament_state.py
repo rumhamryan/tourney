@@ -1,7 +1,8 @@
 """Complete, immutable tournament snapshots independent of the desktop UI."""
 
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from time import time_ns
 
 from bracket_preview import Draw, PreviewMatch, Source, build_preview
 
@@ -23,6 +24,27 @@ class MatchProgress:
     status: str = "pending"
     winner_index: int | None = None
     table_number: int | None = None
+    # Timing metadata does not affect replayed results or scheduling identity.
+    started_at_ms: int | None = field(default=None, compare=False)
+    finished_at_ms: int | None = field(default=None, compare=False)
+
+
+def _validate_timing(start: int | None, finish: int | None) -> None:
+    if any(
+        value is not None and (type(value) is not int or value < 0) for value in (start, finish)
+    ):
+        raise ValueError("Match timestamps must be nonnegative whole milliseconds.")
+    if finish is not None and (start is None or finish < start):
+        raise ValueError("A match cannot finish before it starts.")
+
+
+def _timer_text(start: int | None, finish: int | None) -> str:
+    if start is None:
+        return "00:00"
+    end = time_ns() // 1_000_000 if finish is None else finish
+    seconds = max(0, end - start) // 1000
+    minutes, seconds = divmod(seconds, 60)
+    return f"{minutes:02d}:{seconds:02d}"
 
 
 @dataclass(frozen=True)
@@ -102,6 +124,9 @@ def _progress_by_id(state: TournamentState) -> dict[str, MatchProgress]:
             item.winner_index is not None or item.table_number is not None
         ):
             raise ValueError("Pending matches cannot have a result or occupy a table.")
+        _validate_timing(item.started_at_ms, item.finished_at_ms)
+        if item.status == "in_progress" and item.finished_at_ms is not None:
+            raise ValueError("An active match cannot have a finish timestamp.")
         progress[item.match_id] = item
     return progress
 
@@ -241,7 +266,15 @@ def record_result(state: TournamentState, match_id: str, winner_index: int) -> T
         raise ValueError("Only a match in progress can have its result recorded.")
     if type(winner_index) is not int or winner_index not in match_players(state, match_id):
         raise ValueError("Choose one of this match's players as the winner.")
-    completed = MatchProgress(match_id, "completed", winner_index=winner_index)
+    completed = replace(
+        active,
+        status="completed",
+        winner_index=winner_index,
+        table_number=None,
+        finished_at_ms=max(active.started_at_ms, time_ns() // 1_000_000)
+        if active.started_at_ms is not None
+        else None,
+    )
     result = replace(
         state, progress=tuple(completed if item == active else item for item in state.progress)
     )

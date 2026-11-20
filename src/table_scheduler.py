@@ -5,6 +5,7 @@ provisional; only ready matches selected for time zero receive physical tables.
 """
 
 from dataclasses import dataclass, replace
+from time import time_ns
 
 from ortools.sat.python import cp_model
 
@@ -147,7 +148,11 @@ def _assign(state: TournamentState, selected: tuple[str, ...]) -> TournamentStat
         while table in occupied:
             table += 1
         progress = [item for item in progress if item.match_id != identifier]
-        progress.append(MatchProgress(identifier, "in_progress", table_number=table))
+        progress.append(
+            MatchProgress(
+                identifier, "in_progress", table_number=table, started_at_ms=time_ns() // 1_000_000
+            )
+        )
         occupied.add(table)
     result = replace(
         state, progress=tuple(progress), draw_locked=state.draw_locked or bool(selected)

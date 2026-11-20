@@ -81,12 +81,19 @@ def _draw(value: object) -> Draw:
 
 
 def _progress(value: object) -> MatchProgress:
-    item = _object(value, {"match_id", "status", "winner_index", "table_number"})
+    if isinstance(value, dict):
+        value = {"started_at_ms": None, "finished_at_ms": None, **value}
+    item = _object(
+        value,
+        {"match_id", "status", "winner_index", "table_number", "started_at_ms", "finished_at_ms"},
+    )
     return MatchProgress(
         _string(item["match_id"]),
         _string(item["status"]),
         _optional_integer(item["winner_index"]),
         _optional_integer(item["table_number"]),
+        _optional_integer(item["started_at_ms"]),
+        _optional_integer(item["finished_at_ms"]),
     )
 
 

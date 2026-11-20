@@ -319,3 +319,14 @@ def test_completed_final_and_locked_draw_without_results_are_valid(state: Tourna
     validate_tournament(finished)
     assert resolved_outcomes(finished)["W3"] == (3, 0)
     validate_tournament(replace(state, draw_locked=True))
+
+
+@pytest.mark.parametrize("start, finish", [(-1, None), (True, None), (None, 1), (10, 9)])
+def test_invalid_match_timing_is_rejected(
+    state: TournamentState, start: int | None, finish: int | None
+) -> None:
+    progress = MatchProgress(
+        "W1", "completed", winner_index=0, started_at_ms=start, finished_at_ms=finish
+    )
+    with pytest.raises(ValueError, match="timestamp|finish"):
+        validate_tournament(replace(state, progress=(progress,), draw_locked=True))

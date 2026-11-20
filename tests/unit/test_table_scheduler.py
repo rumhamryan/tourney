@@ -218,3 +218,22 @@ def test_invalid_snapshot_is_rejected_without_mutation() -> None:
     with pytest.raises(ValueError):
         schedule_tables(state)
     assert state.progress == ()
+
+
+@pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
+def test_match_timer_starts_on_assignment_and_freezes_on_result(format_: str) -> None:
+    started, finished = 1_000_000, 1_065_000
+    with patch("table_scheduler.time_ns", return_value=started * 1_000_000):
+        active = schedule_tables(_state(4, 1, format_)).state
+    running = next(item for item in active.progress if item.status == "in_progress")
+    assert running.started_at_ms == started
+    assert running.finished_at_ms is None
+    assert schedule_tables(active).state == active
+    winner = match_players(active, running.match_id)[0]
+    assert winner is not None
+    with patch("tournament_state.time_ns", return_value=finished * 1_000_000):
+        completed = record_result(active, running.match_id, winner)
+    frozen = next(item for item in completed.progress if item.match_id == running.match_id)
+    assert frozen.started_at_ms == running.started_at_ms
+    assert frozen.finished_at_ms == finished
+    assert running.finished_at_ms is None
