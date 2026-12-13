@@ -22,6 +22,7 @@ from bracket_preview import build_preview
 from bracket_view import BracketView, _ResultDialog
 from chip_storage import save_tournament as save_chip_tournament
 from chip_tournament import record_result as record_chip_result
+from chip_tournament import withdraw_player as withdraw_chip_player
 from chip_view import _ResultDialog as _ChipResultDialog
 from main_menu import MainMenu, main
 from player_entry import PlayerEntry
@@ -174,6 +175,75 @@ def test_chip_round_barrier_removes_cards_and_refills_free_tables(
     assert set(view.match_cards) == {"R2M1"}
     assert menu.chip_tournament is not None
     assert [round_.number for round_ in menu.chip_tournament.rounds] == [1, 2]
+    assert view.bye_label.text().startswith("Bye this round:")
+
+
+def test_chip_round_selector_browses_results_and_returns_to_live_play(
+    menu: MainMenu, chip_entry: PlayerEntry
+) -> None:
+    _start_chip_players(chip_entry, [4] * 4)
+    view = menu.chip_view
+    selector = view.round_selector
+    assert not selector.isEnabled()
+    for identifier in ("R1M1", "R1M2", "R2M1", "R2M2", "R3M1"):
+        _choose_chip_winner(menu, identifier)
+    assert selector.isEnabled()
+    assert [selector.itemText(i) for i in range(selector.count())] == [
+        "Round 3 (current)",
+        "Round 2",
+        "Round 1",
+    ]
+    original = menu.document
+    selector.setCurrentIndex(1)
+    assert set(view.match_cards) == {"R2M1", "R2M2"}
+    selector.setCurrentIndex(2)
+    QApplication.processEvents()
+    assert set(view.match_cards) == {"R1M1", "R1M2"}
+    card = view.match_cards["R1M1"]
+    assert not card.isEnabled()
+    assert not any(label.text().startswith("Winner:") for label in card.findChildren(QLabel))
+    assert "Winner: Player 1" in card.accessibleName()
+    winner, loser = card.player_labels
+    assert winner.palette().windowText().color().name() in {"#15803d", "#4ade80"}
+    assert loser.palette().windowText().color() != winner.palette().windowText().color()
+    assert winner.font().pointSizeF() == view.font().pointSizeF()
+    with patch("chip_view._ResultDialog") as dialog:
+        card.click()
+        dialog.assert_not_called()
+    selector.setCurrentIndex(0)
+    assert menu.document is original
+    assert set(view.match_cards) == {"R3M2"}
+    assert view.match_cards["R3M2"].isEnabled()
+    _choose_chip_winner(menu, "R3M2")
+    assert selector.currentText() == "Round 4 (current)"
+
+
+def test_chip_round_history_shows_bye_and_forfeit_and_respects_read_only(
+    menu: MainMenu, chip_entry: PlayerEntry
+) -> None:
+    _start_chip_players(chip_entry, [2] * 3)
+    state = menu.chip_tournament
+    assert state is not None
+    first = state.rounds[0]
+    assert first.bye_index is not None
+    loser, winner = first.matches[0].players
+    view = menu.chip_view
+    view.read_only = True
+    view.show_tournament(withdraw_chip_player(state, loser))
+    view.round_selector.setCurrentIndex(1)
+    QApplication.processEvents()
+    assert view.bye_label.text() == f"Round 1 bye: {state.players[first.bye_index].name}"
+    card = view.match_cards["R1M1"]
+    assert "Forfeit" in card.accessibleName()
+    assert f"Winner: {state.players[winner].name}" in card.accessibleName()
+    assert card.player_labels[1].palette().windowText().color().name() in {"#15803d", "#4ade80"}
+    view.round_selector.setCurrentIndex(0)
+    assert not view.bye_label.text()
+    assert not view.match_cards["R2M1"].isEnabled()
+    view.round_selector.setCurrentIndex(1)
+    view.show_tournament(state)
+    assert view.round_selector.count() == 1
+    assert view.round_selector.currentIndex() == 0
     assert view.bye_label.text().startswith("Bye this round:")
 
 
@@ -1753,14 +1823,16 @@ def test_double_preview_shows_both_sides_and_conditional_reset(
         "Round 2",
         "Round 3",
         "Round 4",
-        "Final",
+        "Final 1",
+        "Final 2",
     ]
     assert any(identifier.startswith("L") for identifier in menu.bracket_view.match_rects)
     assert "F1" in texts
     assert "GF" not in texts
     assert "Winner of F1" in texts
     assert "Loser of F1" in texts
-    assert "RESET" in texts
+    assert "F2" in texts
+    assert "RESET" not in texts
     assert "If losers' finalist wins F1" in texts
 
 
@@ -1882,7 +1954,7 @@ def test_pinned_column_titles_ignore_vertical_scroll(
     heading = view.graphics.heading
     expected = [f"Round {i}" for i in range(1, 6)]
     if format_ == "Double Elimination":
-        expected = [f"Round {i}" for i in range(1, 9)] + ["Final"]
+        expected = [f"Round {i}" for i in range(1, 9)] + ["Final 1", "Final 2"]
     original = [
         (label.text(), label.geometry()) for label in heading.round_labels if label.isVisible()
     ]
@@ -1921,52 +1993,49 @@ def test_zoomed_out_losers_keep_all_round_headers_when_scrolled_down(
 
 
 @pytest.mark.parametrize("percentage", [25, 35, 100, 200])
-def test_final_heading_stays_over_shared_final_column_at_every_zoom(
-    menu: MainMenu, percentage: int
-) -> None:
+def test_final_headings_stay_over_each_final_at_every_zoom(menu: MainMenu, percentage: int) -> None:
     view = _show_heading_preview(menu, "Double Elimination")
     view.zoom_slider.setValue(percentage)
-    for identifier in ["GF", "RESET"]:
+    for identifier, heading in [("GF", "Final 1"), ("RESET", "Final 2")]:
         view.graphics.centerOn(view.match_rects[identifier].center())
         QApplication.processEvents()
         titles = [
-            label for label in view.graphics.heading.round_labels if label.toolTip() == "Final"
+            label for label in view.graphics.heading.round_labels if label.toolTip() == heading
         ]
         assert len(titles) == 1
         title = titles[0]
         assert title.isVisible()
-        assert title.text() == "Final"
+        assert title.text() == heading
         assert title.alignment() & Qt.AlignmentFlag.AlignHCenter
         assert view.graphics.heading.rect().contains(title.geometry())
-        expected = view.graphics.mapFromScene(
-            view.match_rects["GF"].united(view.match_rects["RESET"]).center()
-        ).x()
+        expected = view.graphics.mapFromScene(view.match_rects[identifier].center()).x()
         if title.width() < expected < view.graphics.heading.width() - title.width():
             assert title.geometry().center().x() == pytest.approx(expected, abs=1)
 
 
 @pytest.mark.parametrize("count", [2, 8, 32])
-def test_double_finals_share_one_column_with_connectors_between_cards(
+def test_double_finals_share_one_row_with_one_straight_connector(
     menu: MainMenu, count: int
 ) -> None:
     view = menu.bracket_view
     view.show_draw(build_preview([f"Player {i}" for i in range(count)], "Double Elimination"), 2)
     grand_final = view.match_rects["GF"]
     reset_final = view.match_rects["RESET"]
-    assert grand_final.left() == reset_final.left()
-    assert grand_final.right() == reset_final.right()
-    assert grand_final.bottom() < reset_final.top()
+    assert grand_final.top() == reset_final.top()
+    assert grand_final.right() < reset_final.left()
     paths = [
         item.path()
         for item in view.scene.items()
         if isinstance(item, QGraphicsPathItem)
-        and item.path().pointAtPercent(0).x() == grand_final.center().x()
-        and item.path().pointAtPercent(0).y() == grand_final.bottom()
+        and item.path().pointAtPercent(0).x() == grand_final.right()
+        and item.path().pointAtPercent(0).y() == grand_final.center().y()
     ]
-    expected_paths = 2
-    assert len(paths) == expected_paths
-    assert all(path.boundingRect().top() >= grand_final.bottom() for path in paths)
-    assert all(path.boundingRect().bottom() <= reset_final.top() for path in paths)
+    assert len(paths) == 1
+    line = paths[0]
+    assert line.boundingRect().height() == 0
+    assert line.length() == reset_final.left() - grand_final.right()
+    assert line.pointAtPercent(1).x() == reset_final.left()
+    assert line.pointAtPercent(1).y() == reset_final.center().y()
 
 
 def test_round_headings_slide_with_columns_during_zoom_and_scroll(menu: MainMenu) -> None:
@@ -2394,6 +2463,29 @@ def test_save_as_writes_exact_draw_and_setup_order(
     assert str(path) in menu.bracket_view.file_label.text()
 
 
+@pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
+@pytest.mark.parametrize("winner", [0, 1])
+def test_bracket_highlights_only_winning_slot(menu: MainMenu, format_: str, winner: int) -> None:
+    view = menu.bracket_view
+    draw = build_preview(["Same", "Same", "C", "D"], format_)
+    progress = (MatchProgress("W1", "completed", winner),)
+    view.show_tournament(TournamentState(draw, draw.names, 1, progress, draw_locked=True))
+    items = [item for item in view.scene.items() if isinstance(item, QGraphicsTextItem)]
+    assert not any(item.toPlainText().startswith("Winner:") for item in items)
+    names = sorted(
+        (
+            item
+            for item in items
+            if item.toPlainText() == "Same" and view.match_rects["W1"].contains(item.pos())
+        ),
+        key=lambda item: item.pos().y(),
+    )
+    assert names[winner].font().bold()
+    assert names[winner].defaultTextColor().name() in {"#15803d", "#4ade80"}
+    assert not names[1 - winner].font().bold()
+    assert names[1 - winner].defaultTextColor() != names[winner].defaultTextColor()
+
+
 def test_load_restores_saved_progress_without_shuffling(
     menu: MainMenu, tmp_path: Path, saved_state: TournamentState
 ) -> None:
@@ -2414,7 +2506,8 @@ def test_load_restores_saved_progress_without_shuffling(
         for item in menu.bracket_view.scene.items()
         if isinstance(item, QGraphicsTextItem)
     }
-    assert "Winner: 李" in texts
+    assert "李" in texts
+    assert "Winner: 李" not in texts
     assert "In progress · Feature table" in texts
     assert menu.bracket_view.back_button.text() == "&Back to Menu"
     menu.bracket_view.back_button.click()
@@ -2757,6 +2850,7 @@ def test_card_timer_updates_and_freezes_after_result(
     with patch("tournament_state.time_ns", return_value=1_065_000_000_000):
         view.show_tournament(state)
         item, rectangle, _ = view._timer_items[0]
+        assert view.summary_label.text().endswith("2 players · 1 table · Duration: 00:01:05")
         assert item.toPlainText() == "01:05"
         assert rectangle.contains(item.sceneBoundingRect())
         active = state.progress[0]
@@ -2767,11 +2861,65 @@ def test_card_timer_updates_and_freezes_after_result(
         view.show_tournament(finished)
         view._refresh_timers()
         assert view._timer_items[0][0].toPlainText() == "01:05"
+        elapsed = "00:01:05" if format_ == "Single Elimination" else "00:16:40"
+        assert view.summary_label.text().endswith(f"Duration: {elapsed}")
         view.show_tournament(state)
         assert view._timer_items[0][0].toPlainText() == "16:40"
+        assert view.summary_label.text().endswith("Duration: 00:16:40")
     view.show_draw(draw, 1)
     assert not view._timer_items
+    view._refresh_timers()
+    assert "Duration" not in view.summary_label.text()
     view.close()
+
+
+def test_bracket_duration_unavailable_for_untimed_save(menu: MainMenu) -> None:
+    draw = build_preview(["A", "B"], "Single Elimination")
+    progress = (MatchProgress("W1", "completed", 1),)
+    view = menu.bracket_view
+    view.show_tournament(TournamentState(draw, draw.names, 1, progress, draw_locked=True))
+    view._refresh_timers()
+    assert view.summary_label.text().endswith("Duration: Unavailable")
+
+
+@pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
+def test_bracket_duration_freezes_on_final_forfeit_and_reload(menu: MainMenu, format_: str) -> None:
+    from table_scheduler import schedule_tables
+    from tournament_state import withdraw_player
+    from tournament_storage import dumps_tournament, loads_tournament
+
+    draw = build_preview(["A", "B"], format_)
+    with patch("table_scheduler.time_ns", return_value=1_000_000_000_000):
+        state = schedule_tables(TournamentState(draw, draw.names, 1)).state
+    with patch("tournament_state.time_ns", return_value=4_723_000_000_000):
+        finished = withdraw_player(state, 1)
+    view = menu.bracket_view
+    view.show_tournament(loads_tournament(dumps_tournament(finished)))
+    view._refresh_timers()
+    assert view.summary_label.text().endswith("Duration: 01:02:03")
+
+
+def test_chip_duration_spans_parallel_tables_rounds_and_reopened_recap(menu: MainMenu) -> None:
+    from chip_storage import dumps_tournament, loads_tournament
+    from chip_tournament import start_tournament
+
+    with patch("chip_tournament.time_ns", return_value=1_000_000_000_000):
+        state = start_tournament(["A", "B", "C", "D"], [1] * 4, 2)
+    with patch("chip_tournament.time_ns", return_value=1_300_000_000_000):
+        for match in state.rounds[0].matches:
+            state = record_chip_result(state, match.identifier, match.players[0])
+    view = menu.chip_view
+    view.show_tournament(state)
+    view.round_selector.setCurrentIndex(1)
+    with patch("tournament_state.time_ns", return_value=1_366_000_000_000):
+        view._refresh_timers()
+        assert view.summary_label.text().endswith("4 players · 2 tables · Duration: 00:06:06")
+    final = state.rounds[-1].matches[0]
+    with patch("chip_tournament.time_ns", return_value=4_723_000_000_000):
+        finished = record_chip_result(state, final.identifier, final.players[0])
+    view.show_tournament(loads_tournament(dumps_tournament(finished)))
+    view._refresh_timers()
+    assert view.summary_label.text().endswith("Duration: 01:02:03")
 
 
 def test_chip_card_timer_preserves_completed_card_removal(application: QApplication) -> None:

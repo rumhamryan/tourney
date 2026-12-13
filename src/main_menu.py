@@ -35,8 +35,8 @@ from PySide6.QtWidgets import (
 )
 
 from bracket import shuffle_names
-from bracket_preview import build_preview
-from bracket_view import BracketView, _display_match_id
+from bracket_preview import _display_match_id, build_preview
+from bracket_view import BracketView
 from chip_tournament import ChipTournament
 from chip_tournament import champion_index as chip_champion
 from chip_tournament import eligible_players as chip_eligible

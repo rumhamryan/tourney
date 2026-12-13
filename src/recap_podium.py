@@ -19,6 +19,7 @@ from tournament_state import TournamentState, champion_index, resolved_outcomes
 
 Places = tuple[tuple[str, ...], ...]
 _PODIUM_COUNT = 3
+_NAME_GAP = 8
 
 
 def podium_places(state: TournamentState | ChipTournament) -> Places:
@@ -93,17 +94,14 @@ class _PodiumPlace(QWidget):
         self.rank = rank
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(_NAME_GAP)
         title = ["Winner", "2nd place", "3rd place"][rank - 1]
-        if len(names) > 1:
-            title = "Joint " + title
-        self.title_label = _label(title)
         self.name_label = _label("\n".join(names) if names else "Not awarded")
+        self.name_label.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom)
         self.name_label.setToolTip("\n".join(names))
         self.name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.name_label.setObjectName("podiumWinnerName" if rank == 1 else f"podiumPlace{rank}")
         self.setAccessibleName(f"{title}: {', '.join(names) if names else 'Not awarded'}")
-        layout.addWidget(self.title_label)
         layout.addWidget(self.name_label, 1)
         self.block = QFrame()
         self.block.setObjectName("podiumStep")
@@ -115,20 +113,21 @@ class _PodiumPlace(QWidget):
             f"stop:0 {top}, stop:1 {bottom}); }}"
         )
         block_layout = QVBoxLayout(self.block)
+        block_layout.setContentsMargins(0, 0, 0, 0)
         self.number_label = _label(str(rank))
         self.number_label.setStyleSheet("color: #453721; background: transparent;")
         block_layout.addWidget(self.number_label)
         layout.addWidget(self.block)
 
     def fit(self, height: int) -> None:
-        ratios = [1.0, 0.83, 0.70]
-        self.setFixedHeight(max(0, round(height * ratios[self.rank - 1])))
-        self.block.setFixedHeight(max(0, round(height * [0.49, 0.34, 0.23][self.rank - 1])))
-        self._font(self.title_label, max(10, min(17, height / 18)), bold=True)
+        self.block.setFixedHeight(round(height * [0.65, 0.46, 0.31][self.rank - 1]))
         self._font(
-            self.name_label, max(12, min(34 if self.rank == 1 else 24, height / 10)), bold=True
+            self.name_label, max(16, min(44 if self.rank == 1 else 32, height * 0.13)), bold=True
         )
-        self._font(self.number_label, max(16, min(64, height / 5)), bold=True)
+        self._font(self.number_label, max(1, min(64, self.block.height() / 2)), bold=True)
+
+    def _content_height(self) -> int:
+        return self.name_label.heightForWidth(self.width()) + _NAME_GAP + self.block.height()
 
     @staticmethod
     def _font(label: QLabel, size: float, *, bold: bool) -> None:
@@ -145,19 +144,24 @@ class _Podium(QWidget):
         self.setAccessibleName("Tournament podium")
         self.setMinimumHeight(0)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 4, 0, 0)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(20)
         layout.addStretch(1)
         self.steps = [_PodiumPlace(rank, places[rank - 1]) for rank in [2, 1, 3]]
         for step in self.steps:
-            step.setMaximumWidth(380)
-            layout.addWidget(step, 2, Qt.AlignmentFlag.AlignBottom)
+            step.setMaximumWidth(500)
+            layout.addWidget(step, 5, Qt.AlignmentFlag.AlignVCenter)
         layout.addStretch(1)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
-        for step in self.steps:
-            step.fit(max(0, event.size().height() - 12))
         super().resizeEvent(event)
+        height = max(0, event.size().height() - 12)
+        for step in self.steps:
+            step.fit(height)
+        # Center the tallest stack of names and block while keeping all bases level.
+        group_height = min(height, max(step._content_height() for step in self.steps))
+        for step in self.steps:
+            step.setFixedHeight(group_height)
 
 
 class RecapContent(QWidget):

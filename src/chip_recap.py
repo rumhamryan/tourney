@@ -1,7 +1,7 @@
 """Scrollable post-tournament recap for chip events."""
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QResizeEvent
+from PySide6.QtCore import QModelIndex, QPersistentModelIndex, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -9,6 +9,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QScrollArea,
     QSplitter,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -16,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from chip_stats import ChipRecap, build_recap, duration_ms
-from chip_tournament import ChipTournament, champion_index
+from chip_tournament import ChipTournament
 from recap_podium import RecapContent, podium_places
 
 
@@ -38,6 +41,86 @@ def _text(value: str, *, heading: bool = False) -> QLabel:
         label.setFont(font)
     label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     return label
+
+
+_LIGHT_BACKGROUND_THRESHOLD = 128
+
+
+def _winner_green(background: QColor) -> str:
+    return "#15803d" if background.lightness() >= _LIGHT_BACKGROUND_THRESHOLD else "#4ade80"
+
+
+class _PlayersDelegate(QStyledItemDelegate):
+    """Draw both names in the Players cell, keeping each visible on narrow screens."""
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        if option.widget is None:
+            super().paint(painter, option, index)
+            return
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        item.text = ""
+        option.widget.style().drawControl(
+            QStyle.ControlElement.CE_ItemViewItem, item, painter, option.widget
+        )
+        names, winner = index.data(Qt.ItemDataRole.UserRole)
+        painter.save()
+        self._draw_players(painter, item, names, winner)
+        painter.restore()
+
+    @staticmethod
+    def _draw_players(
+        painter: QPainter, item: QStyleOptionViewItem, names: list[str], winner: int | None
+    ) -> None:
+        selected = item.state & QStyle.StateFlag.State_Selected
+        background = item.palette.highlight() if selected else item.palette.base()
+        text = item.palette.highlightedText() if selected else item.palette.text()
+        green = QColor(_winner_green(background.color()))
+        rect = item.rect.adjusted(3, 0, -3, 0)
+        separator = " vs "
+        bold = QFont(item.font)
+        bold.setBold(True)
+        for position, name in enumerate(names):
+            has_opponent = position == 0 and len(names) > 1
+            painter.setFont(bold if position == winner else item.font)
+            painter.setPen(green if position == winner else text.color())
+            width = rect.width()
+            if has_opponent:
+                # Reserve up to half the space for the opponent, lending unused space back.
+                width -= item.fontMetrics.horizontalAdvance(separator)
+                opponent = QFontMetrics(bold if winner == 1 else item.font)
+                width -= min(width // 2, opponent.horizontalAdvance(names[1]))
+            metrics = painter.fontMetrics()
+            label = metrics.elidedText(name, Qt.TextElideMode.ElideRight, width)
+            painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter, label)
+            if has_opponent:
+                rect.setLeft(rect.left() + metrics.horizontalAdvance(label))
+                painter.setFont(item.font)
+                painter.setPen(text.color())
+                painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter, separator)
+                rect.setLeft(rect.left() + item.fontMetrics.horizontalAdvance(separator))
+
+
+def _history_item(
+    identifier: str,
+    participants: list[tuple[int, str]],
+    winner_index: int | None,
+    duration: int | None,
+) -> QTreeWidgetItem:
+    names = [name for _, name in participants]
+    players = " vs ".join(names)
+    item = QTreeWidgetItem([identifier, players, _duration(duration)])
+    winner = next((i for i, (index, _) in enumerate(participants) if index == winner_index), None)
+    item.setData(1, Qt.ItemDataRole.UserRole, (names, winner))
+    description = players if winner is None else f"{players}, winner: {names[winner]}"
+    item.setData(1, Qt.ItemDataRole.AccessibleTextRole, description)
+    item.setToolTip(1, description)
+    return item
 
 
 class _RecordItem(QTreeWidgetItem):
@@ -123,24 +206,26 @@ class ChipRecapView(QScrollArea):
         layout.addWidget(table, 1)
         return table
 
-    def _players(self, state: ChipTournament, recap: ChipRecap, layout: QVBoxLayout) -> None:
+    @staticmethod
+    def _player_table(layout: QVBoxLayout, rows: int) -> QTreeWidget:
         layout.addWidget(_text("Player records", heading=True))
-        table = self._table(
-            ["Player", "Played", "Wins", "Losses", "Win %", "Best streak", "Chips", "Status"],
-            layout,
-            len(state.players),
+        return ChipRecapView._table(
+            ["Player", "Played", "Wins", "Losses", "Win %", "Best streak"], layout, rows
         )
+
+    @staticmethod
+    def _history_table(layout: QVBoxLayout, rows: int) -> QTreeWidget:
+        layout.addWidget(_text("Full match history", heading=True))
+        table = ChipRecapView._table(["Match", "Players", "Duration"], layout, rows)
+        table.setItemDelegateForColumn(1, _PlayersDelegate(table))
+        return table
+
+    def _players(self, state: ChipTournament, recap: ChipRecap, layout: QVBoxLayout) -> None:
+        table = self._player_table(layout, len(state.players))
         for index, player in enumerate(state.players):
             wins, losses = recap.wins[index], recap.losses[index]
             played = wins + losses
             percent = wins / played * 100 if played else 0.0
-            status = (
-                "Winner"
-                if index == champion_index(state)
-                else "Withdrawn"
-                if player.withdrawn_round is not None
-                else "Eliminated"
-            )
             item = _RecordItem(
                 [
                     player.name,
@@ -149,8 +234,6 @@ class ChipRecapView(QScrollArea):
                     str(losses),
                     f"{percent:.1f}%" if played else "—",
                     str(recap.streaks[index]),
-                    f"{player.starting_chips} → {player.chips}",
-                    status,
                 ]
             )
             for column, value in enumerate(
@@ -162,23 +245,12 @@ class ChipRecapView(QScrollArea):
         table.sortItems(2, Qt.SortOrder.DescendingOrder)
 
     def _matches(self, state: ChipTournament, layout: QVBoxLayout) -> None:
-        layout.addWidget(_text("Full match history", heading=True))
         matches = [match for round_ in state.rounds for match in round_.matches]
-        table = self._table(
-            ["Match", "Players", "Winner", "Outcome", "Duration"], layout, len(matches)
-        )
+        table = self._history_table(layout, len(matches))
         for match in matches:
-            winner = (
-                state.players[match.winner_index].name if match.winner_index is not None else "—"
-            )
+            participants = [(index, state.players[index].name) for index in match.players]
             table.addTopLevelItem(
-                QTreeWidgetItem(
-                    [
-                        match.identifier,
-                        " vs ".join(state.players[index].name for index in match.players),
-                        winner,
-                        match.disposition.capitalize(),
-                        _duration(duration_ms(match)),
-                    ]
+                _history_item(
+                    match.identifier, participants, match.winner_index, duration_ms(match)
                 )
             )

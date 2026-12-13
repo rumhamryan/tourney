@@ -10,8 +10,12 @@ from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QSplitter, QTex
 
 from bracket_preview import build_preview
 from bracket_view import BracketView
+from chip_tournament import record_result as record_chip_result
+from chip_tournament import start_tournament as start_chip_tournament
+from chip_tournament import withdraw_player as withdraw_chip_player
 from chip_view import ChipView
 from main_menu import MainMenu, _PlayersDialog
+from recap_podium import RecapContent
 from tournament_file import ResultRecord, load_document
 from tournament_state import MatchProgress, TournamentState
 from tournament_storage import save_tournament
@@ -315,6 +319,44 @@ def _assert_chip_recap(window: MainMenu) -> None:
     _assert_recap_layout(window, window.chip_view)
 
 
+def _assert_recap_tables(view: BracketView | ChipView) -> QTreeWidget:
+    tables = {table.headerItem().text(0): table for table in view.recap.findChildren(QTreeWidget)}
+    players = tables["Player"]
+    assert [players.headerItem().text(i) for i in range(players.columnCount())] == [
+        "Player",
+        "Played",
+        "Wins",
+        "Losses",
+        "Win %",
+        "Best streak",
+    ]
+    history = tables["Match"]
+    assert [history.headerItem().text(i) for i in range(history.columnCount())] == [
+        "Match",
+        "Players",
+        "Duration",
+    ]
+    return history
+
+
+def test_chip_recap_compact_tables_and_winner_positions(window: MainMenu) -> None:
+    with patch("chip_tournament.shuffle"):
+        state = start_chip_tournament(["Same", "Same", "Chris", "Dana"], [1] * 4, 2)
+        state = record_chip_result(state, "R1M1", 1)
+        state = withdraw_chip_player(state, 3)
+        state = record_chip_result(state, "R2M1", 1)
+    window._present_chip_tournament(state)
+    history = _assert_recap_tables(window.chip_view)
+    results = [("Same vs Same", 1), ("Chris vs Dana", 0), ("Same vs Chris", 0)]
+    assert history.topLevelItemCount() == len(results)
+    for row, (names, winner) in enumerate(results):
+        item = history.topLevelItem(row)
+        assert item is not None
+        assert item.text(1) == names
+        assert item.data(1, Qt.ItemDataRole.UserRole) == (names.split(" vs "), winner)
+        assert item.text(2)
+
+
 @pytest.mark.parametrize("reset_winner", [None, 0, 4])
 def test_double_recap_breaks_equal_wins_by_bracket_advancement(
     window: MainMenu,
@@ -378,12 +420,34 @@ def test_double_recap_breaks_equal_wins_by_bracket_advancement(
     assert names.index(runner_up) < names.index("Zed")
 
 
+def _assert_podium_alignment(content: RecapContent) -> None:
+    # Resizing the podium queues another layout pass for the three places.
+    QApplication.processEvents()
+    second, winner, third = content.podium.steps
+    for place, title in [(second, "2nd place"), (winner, "Winner"), (third, "3rd place")]:
+        names = place.name_label.text().replace("\n", ", ")
+        assert place.accessibleName() == f"{title}: {names}"
+        assert place.number_label.text() == str(place.rank)
+        assert place.number_label.fontMetrics().height() <= place.number_label.height()
+        assert place.name_label.geometry().bottom() < place.block.y()
+    assert winner.block.height() > second.block.height() > third.block.height()
+    height = content.podium.height() - 12
+    assert winner.block.height() == round(height * 0.65)
+    assert winner.name_label.font().pointSizeF() == pytest.approx(
+        max(16, min(44, height * 0.13)), abs=0.1
+    )
+    top = min(place.y() for place in content.podium.steps)
+    bottom = content.podium.height() - winner.geometry().bottom() - 1
+    assert abs(top - bottom) <= 1
+    assert len({place.geometry().bottom() for place in content.podium.steps}) == 1
+
+
 def _assert_recap_layout(window: MainMenu, view: BracketView | ChipView) -> None:
     content = view.recap.widget()
-    assert content is not None
+    assert isinstance(content, RecapContent)
     labels = [label.text() for label in content.findChildren(QLabel)]
     assert "Champion’s path" not in labels
-    assert "Winner" in labels
+    assert {"Winner", "2nd place", "3rd place"}.isdisjoint(labels)
     assert "Event totals" not in labels
     assert "Tournament highlights" not in labels
     assert not any(text.startswith("Champion ·") for text in labels)
@@ -395,12 +459,14 @@ def _assert_recap_layout(window: MainMenu, view: BracketView | ChipView) -> None
     window.resize(1920, 1080)
     QApplication.processEvents()
     assert splitter.orientation() == Qt.Orientation.Horizontal
+    _assert_podium_alignment(content)
     assert splitter.mapTo(window, QPoint()).y() >= window.height() // 2
     assert splitter.height() <= window.height() // 2
     assert content.findChild(QLabel, "podiumWinnerName") is not None
     window.resize(1280, 800)
     QApplication.processEvents()
     assert splitter.orientation() == Qt.Orientation.Vertical
+    _assert_podium_alignment(content)
     assert splitter.mapTo(window, QPoint()).y() >= window.height() // 2
     assert splitter.height() <= window.height() // 2
 
@@ -430,6 +496,14 @@ def test_bracket_recap_finish_reload_and_undo(
             assert window.bracket_view.recap.isHidden()
     assert not window.bracket_view.recap.isHidden()
     assert window.bracket_view.graphics.isHidden()
+    history = _assert_recap_tables(window.bracket_view)
+    if format_ == "Double Elimination":
+        ids = [row.text(0) for row in history.findItems("*", Qt.MatchFlag.MatchWildcard)]
+        assert "F1" in ids and "GF" not in ids and "RESET" not in ids
+        assert ("F2" in ids) == (finals[-1][0] == "RESET")
+    first = history.topLevelItem(0)
+    assert first is not None
+    assert first.data(1, Qt.ItemDataRole.UserRole) == (["A", "B"], 0)
     _assert_recap_layout(window, window.bracket_view)
     window.bracket_view.recap_button.click()
     assert not window.bracket_view.graphics.isHidden()

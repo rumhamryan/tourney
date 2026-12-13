@@ -38,12 +38,15 @@ def _validate_timing(start: int | None, finish: int | None) -> None:
         raise ValueError("A match cannot finish before it starts.")
 
 
-def _timer_text(start: int | None, finish: int | None) -> str:
+def _timer_text(start: int | None, finish: int | None, *, hours: bool = False) -> str:
     if start is None:
-        return "00:00"
+        return "00:00:00" if hours else "00:00"
     end = time_ns() // 1_000_000 if finish is None else finish
     seconds = max(0, end - start) // 1000
     minutes, seconds = divmod(seconds, 60)
+    if hours:
+        elapsed_hours, minutes = divmod(minutes, 60)
+        return f"{elapsed_hours:02d}:{minutes:02d}:{seconds:02d}"
     return f"{minutes:02d}:{seconds:02d}"
 
 
@@ -266,21 +269,25 @@ def record_result(state: TournamentState, match_id: str, winner_index: int) -> T
         raise ValueError("Only a match in progress can have its result recorded.")
     if type(winner_index) is not int or winner_index not in match_players(state, match_id):
         raise ValueError("Choose one of this match's players as the winner.")
-    completed = replace(
-        active,
-        status="completed",
-        winner_index=winner_index,
-        table_number=None,
-        finished_at_ms=max(active.started_at_ms, time_ns() // 1_000_000)
-        if active.started_at_ms is not None
-        else None,
-    )
+    completed = _finish_match(active, winner_index, "completed")
     result = replace(
         state, progress=tuple(completed if item == active else item for item in state.progress)
     )
     result = _settle_withdrawals(result)
     validate_tournament(result)
     return result
+
+
+def _finish_match(active: MatchProgress, winner_index: int, status: str) -> MatchProgress:
+    return replace(
+        active,
+        status=status,
+        winner_index=winner_index,
+        table_number=None,
+        finished_at_ms=max(active.started_at_ms, time_ns() // 1_000_000)
+        if active.started_at_ms is not None
+        else None,
+    )
 
 
 def champion_index(state: TournamentState) -> int | None:
@@ -358,15 +365,20 @@ def withdraw_player(state: TournamentState, player_index: int) -> TournamentStat
     validate_tournament(state)
     if type(player_index) is not int or player_index not in eligible_players(state):
         raise ValueError("Choose a participant who is still competing.")
-    progress = tuple(
-        item
-        for item in state.progress
-        if not (
-            item.status == "in_progress" and player_index in match_players(state, item.match_id)
-        )
-    )
+    progress = []
+    for item in state.progress:
+        if item.status == "in_progress":
+            players = match_players(state, item.match_id)
+            if player_index in players:
+                winner = next(index for index in players if index != player_index)
+                assert winner is not None
+                item = _finish_match(item, winner, "forfeit")
+        progress.append(item)
     updated = replace(
-        state, withdrawn=(*state.withdrawn, player_index), progress=progress, draw_locked=True
+        state,
+        withdrawn=(*state.withdrawn, player_index),
+        progress=tuple(progress),
+        draw_locked=True,
     )
     updated = _settle_withdrawals(updated)
     validate_tournament(updated)

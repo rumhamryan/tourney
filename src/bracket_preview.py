@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from bracket import create_bracket
 
 
+def _display_match_id(identifier: str) -> str:
+    return {"GF": "F1", "RESET": "F2"}.get(identifier, identifier)
+
+
 @dataclass(frozen=True)
 class Source:
     """A player, an earlier match's outcome, or an empty bye slot."""

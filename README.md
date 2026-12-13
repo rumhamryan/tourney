@@ -34,6 +34,11 @@ The app is unsigned, so Windows may show a warning when you download or open it.
 4. Review the list and click **Start**. Choose where to save the tournament's
    `.json` file, then begin play.
 
+**Duration** beside the player and table counts shows hours, minutes, and seconds
+since the first table assignment. It includes breaks and time while the app is
+closed. The timer stops when the tournament finishes, and the recap shows the
+final duration. Older saves without timing data show **Unavailable**.
+
 The suggested filename includes the date, format, and player count, such as
 `20261108_single_elimination_32_players.json`. Keep this file somewhere you
 can find again; Tourney saves results to it throughout the event.
@@ -109,6 +114,10 @@ Click an active matchup and select the winner. The loser loses **one chip**;
 the winner keeps their current chips. A player who reaches zero is marked
 **Eliminated**. After every match in the round finishes, Tourney creates the
 next round's pairings automatically.
+
+Use the dropdown beside **Matchups** to review past rounds, newest first.
+Past results are read-only, and the leaderboard stays current. Select the
+round marked **(current)** at the top of the list to resume entering results.
 
 New rounds avoid a player's last played opponent, even if a bye fell between
 their matches. A rematch is allowed only when needed to complete a round while

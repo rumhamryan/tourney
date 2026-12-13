@@ -32,12 +32,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from bracket_preview import Draw, PreviewMatch, Source
+from bracket_preview import Draw, PreviewMatch, Source, _display_match_id
 from bracket_recap import BracketRecapView
+from chip_recap import _winner_green
 from tournament_state import (
     MatchProgress,
     Outcome,
     TournamentState,
+    _resolve,
     _timer_text,
     champion_index,
     match_players,
@@ -45,6 +47,7 @@ from tournament_state import (
     tournament_finished,
     validate_tournament,
 )
+from tournament_summary import TournamentSummary
 from ui_metrics import (
     BODY_POINT_SIZE,
     BUTTON_HEIGHT,
@@ -59,15 +62,10 @@ _CARD_HEIGHT = 164
 _COLUMN_STEP = 460
 _ROW_STEP = 204
 _LINE_WIDTH = 2.0
-_LIGHT_BACKGROUND_THRESHOLD = 128
 _MIN_ZOOM = 25
 _MAX_ZOOM = 200
 _DEFAULT_ZOOM = 100
 _ZOOM_STEP = 5
-
-
-def _display_match_id(identifier: str) -> str:
-    return "F1" if identifier == "GF" else identifier
 
 
 class _BracketHeading(QWidget):
@@ -298,8 +296,7 @@ class BracketView(QWidget):
         self._card_height = float(_CARD_HEIGHT)
         self._timer_items: list[tuple[QGraphicsTextItem, QRectF, MatchProgress]] = []
         self._start_clock()
-        self.summary_label = QLabel()
-        self.summary_label.setWordWrap(True)
+        self.summary_label = TournamentSummary()
         self.status_label = QLabel()
         self.file_label = QLabel()
         self.file_label.setWordWrap(True)
@@ -470,9 +467,12 @@ class BracketView(QWidget):
             if locked
             else "Scroll to see all rounds. Return to setup to edit the draw."
         )
-        table_word = "table" if table_count == 1 else "tables"
-        self.summary_label.setText(
-            f"{draw.tournament_format} · {len(draw.names)} players · {table_count} {table_word}"
+        self.summary_label.set_event(
+            draw.tournament_format,
+            len(draw.names),
+            table_count,
+            matches=self.tournament.progress if self.tournament is not None else None,
+            finished=self.tournament is not None and tournament_finished(self.tournament),
         )
         self._measure_cards()
         self._timer_items.clear()
@@ -551,7 +551,7 @@ class BracketView(QWidget):
         metrics = QFontMetrics(font)
         self._card_width = max(
             _CARD_WIDTH,
-            metrics.horizontalAdvance("RESET")
+            metrics.horizontalAdvance("W31")
             + metrics.horizontalAdvance(f"Table {self.table_count}")
             + 40,
         )
@@ -585,14 +585,15 @@ class BracketView(QWidget):
                 self._card(
                     match, QRectF(x, y - self._card_height / 2, self._card_width, self._card_height)
                 )
-                y += self._card_height + _ROW_STEP - _CARD_HEIGHT
+                x += column_step
 
     def _set_column_headings(self, draw: Draw) -> None:
         """Build the complete header once per draw, independently of the viewport."""
         columns: dict[float, tuple[str, QRectF]] = {}
         for match in draw.matches:
             rectangle = self.match_rects[match.identifier]
-            label = "Final" if match.section == "Finals" else f"Round {match.round_number}"
+            section = "Final" if match.section == "Finals" else "Round"
+            label = f"{section} {match.round_number}"
             column = QRectF(rectangle)
             column.setWidth(self._card_width + _COLUMN_STEP - _CARD_WIDTH)
             column.moveCenter(rectangle.center())
@@ -639,13 +640,17 @@ class BracketView(QWidget):
         self.match_rects[match.identifier] = rectangle
         pen = QPen(Qt.GlobalColor.white)
         pen.setWidthF(_LINE_WIDTH)
-        active = self.tournament is not None and any(
-            item.match_id == match.identifier and item.status == "in_progress"
-            for item in self.tournament.progress
+        progress = (
+            next(
+                (item for item in self.tournament.progress if item.match_id == match.identifier),
+                None,
+            )
+            if self.tournament is not None
+            else None
         )
         card = (
             _MatchCard(rectangle, match.identifier, self._open_results)
-            if active
+            if progress is not None and progress.status == "in_progress"
             else QGraphicsRectItem(rectangle)
         )
         card.setPen(pen)
@@ -653,18 +658,20 @@ class BracketView(QWidget):
         self.scene.addItem(card)
         origin = rectangle.topLeft()
         self._card_text(_display_match_id(match.identifier), origin + QPointF(12, 8), bold=True)
-        self._table_badge(match, rectangle)
+        self._table_badge(progress, rectangle)
+        winner = progress.winner_index if progress is not None else None
         for source, offset in zip(match.slots, [44, 80], strict=True):
-            self._card_text(self._slot_label(source), origin + QPointF(12, offset))
-        self._card_note(self._match_note(match), origin + QPointF(12, 116))
-        self._timer_badge(match.identifier, rectangle)
+            won = winner is not None and _resolve(source, self.outcomes) == winner
+            label = self._card_text(
+                self._slot_label(source), origin + QPointF(12, offset), bold=won
+            )
+            if won:
+                label.setDefaultTextColor(QColor(_winner_green(card.brush().color())))
+        if note := self._match_note(match, progress):
+            self._card_note(note, origin + QPointF(12, 116))
+        self._timer_badge(progress, rectangle)
 
-    def _timer_badge(self, match_id: str, rectangle: QRectF) -> None:
-        if self.tournament is None:
-            return
-        progress = next(
-            (item for item in self.tournament.progress if item.match_id == match_id), None
-        )
+    def _timer_badge(self, progress: MatchProgress | None, rectangle: QRectF) -> None:
         if progress is None or progress.started_at_ms is None:
             return
         item = self._text("", rectangle.bottomRight(), color_role=QPalette.ColorRole.Text)
@@ -673,6 +680,7 @@ class BracketView(QWidget):
         self._refresh_timers()
 
     def _refresh_timers(self) -> None:
+        self.summary_label.refresh()
         for item, rectangle, progress in self._timer_items:
             item.setPlainText(_timer_text(progress.started_at_ms, progress.finished_at_ms))
             item.setPos(
@@ -680,24 +688,15 @@ class BracketView(QWidget):
                 rectangle.bottom() - 8 - item.boundingRect().height(),
             )
 
-    def _table_badge(self, match: PreviewMatch, rectangle: QRectF) -> None:
-        if self.tournament is None:
-            return
-        progress = next(
-            (item for item in self.tournament.progress if item.match_id == match.identifier), None
-        )
-        if progress is None or progress.status != "in_progress":
+    def _table_badge(self, progress: MatchProgress | None, rectangle: QRectF) -> None:
+        if self.tournament is None or progress is None or progress.status != "in_progress":
             return
         assert progress.table_number is not None
         text = f"Table {progress.table_number}"
         item = self._text(text, rectangle.topLeft() + QPointF(12, 8), bold=True)
         item.setX(rectangle.right() - 12 - item.boundingRect().width())
         background = self.palette().color(QPalette.ColorRole.Base)
-        item.setDefaultTextColor(
-            QColor(
-                "#15803d" if background.lightness() >= _LIGHT_BACKGROUND_THRESHOLD else "#4ade80"
-            )
-        )
+        item.setDefaultTextColor(QColor(_winner_green(background)))
         labels = {table.number: table.label for table in self.tournament.table_labels}
         item.setToolTip(labels.get(progress.table_number, text))
 
@@ -714,7 +713,7 @@ class BracketView(QWidget):
             candidate = candidate[:-2].rstrip() + "…"
             item.setPlainText(candidate)
 
-    def _card_text(self, text: str, position: QPointF, *, bold: bool = False) -> None:
+    def _card_text(self, text: str, position: QPointF, *, bold: bool = False) -> QGraphicsTextItem:
         item = self._text(text, position, bold=bold, color_role=QPalette.ColorRole.Text)
         item.setPlainText(
             QFontMetrics(item.font()).elidedText(
@@ -722,24 +721,21 @@ class BracketView(QWidget):
             )
         )
         item.setToolTip(text)
+        return item
 
-    def _match_note(self, match: PreviewMatch) -> str:
-        if self.tournament is not None:
-            for item in self.tournament.progress:
-                if item.match_id == match.identifier and item.status == "forfeit":
-                    assert item.winner_index is not None
-                    return f"Forfeit · {self.tournament.draw.names[item.winner_index]} advances"
-                if item.match_id == match.identifier and item.status == "no_contest":
-                    return "No contest · No eligible participants"
-                if item.match_id == match.identifier and item.status == "completed":
-                    assert item.winner_index is not None
-                    return f"Winner: {self.tournament.draw.names[item.winner_index]}"
-                if item.match_id == match.identifier and item.status == "in_progress":
-                    assert item.table_number is not None
-                    labels = {table.number: table.label for table in self.tournament.table_labels}
-                    table_label = labels.get(item.table_number, f"Table {item.table_number}")
-                    return f"In progress · {table_label}"
-        return self._preview_note(match)
+    def _match_note(self, match: PreviewMatch, progress: MatchProgress | None) -> str:
+        if self.tournament is None or progress is None or progress.status == "pending":
+            return self._preview_note(match)
+        if progress.status == "forfeit":
+            return "Forfeit"
+        if progress.status == "no_contest":
+            return "No contest · No eligible participants"
+        if progress.status == "in_progress":
+            assert progress.table_number is not None
+            labels = {table.number: table.label for table in self.tournament.table_labels}
+            table_label = labels.get(progress.table_number, f"Table {progress.table_number}")
+            return f"In progress · {table_label}"
+        return ""
 
     def _preview_note(self, match: PreviewMatch) -> str:
         if match.conditional:
@@ -763,6 +759,12 @@ class BracketView(QWidget):
     def _draw_connectors(self, draw: Draw) -> None:
         matches = {match.identifier: match for match in draw.matches}
         for match in draw.matches:
+            if match.identifier == "RESET":
+                # Both F2 slots come from F1, so connect the cards once.
+                self._connector(
+                    self.match_rects["GF"], self.match_rects["RESET"], None, loser=False
+                )
+                continue
             for index, source in enumerate(match.slots):
                 if source.match_id is None:
                     continue
@@ -775,14 +777,14 @@ class BracketView(QWidget):
                         loser=source.loser,
                     )
 
-    def _connector(self, source: QRectF, target: QRectF, slot: int, *, loser: bool) -> None:
-        if source.center().x() == target.center().x():
-            path = self._vertical_path(source, target, slot)
+    def _connector(self, source: QRectF, target: QRectF, slot: int | None, *, loser: bool) -> None:
+        start = QPointF(source.right(), source.center().y())
+        path = QPainterPath(start)
+        if slot is None:
+            path.lineTo(target.left(), target.center().y())
         else:
-            start = QPointF(source.right(), source.center().y())
             end = QPointF(target.left(), target.top() + 60 + slot * 36)
             middle_x = end.x() - 30
-            path = QPainterPath(start)
             path.lineTo(middle_x, start.y())
             path.lineTo(middle_x, end.y())
             path.lineTo(end)
@@ -791,14 +793,3 @@ class BracketView(QWidget):
         if loser:
             pen.setStyle(Qt.PenStyle.DashLine)
         self.scene.addPath(path, pen).setZValue(-1)
-
-    @staticmethod
-    def _vertical_path(source: QRectF, target: QRectF, slot: int) -> QPainterPath:
-        start = QPointF(source.center().x(), source.bottom())
-        end = QPointF(target.center().x() + (slot - 0.5) * 40, target.top())
-        middle_y = (start.y() + end.y()) / 2
-        path = QPainterPath(start)
-        path.lineTo(start.x(), middle_y)
-        path.lineTo(end.x(), middle_y)
-        path.lineTo(end)
-        return path
