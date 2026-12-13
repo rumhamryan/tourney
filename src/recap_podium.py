@@ -1,0 +1,190 @@
+"""Shared podium standings and a recap split at the window's vertical midpoint."""
+
+from collections import defaultdict
+
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QFont, QMoveEvent, QResizeEvent
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from chip_tournament import ChipTournament
+from chip_tournament import champion_index as chip_winner
+from tournament_state import TournamentState, champion_index, resolved_outcomes
+
+Places = tuple[tuple[str, ...], ...]
+_PODIUM_COUNT = 3
+
+
+def podium_places(state: TournamentState | ChipTournament) -> Places:
+    """Award competition ranks from elimination rounds, preserving shared places."""
+    groups: dict[int, list[int]] = defaultdict(list)
+    if isinstance(state, TournamentState):
+        winner = champion_index(state)
+        names = state.draw.names
+        groups = _bracket_groups(state)
+    else:
+        winner = chip_winner(state)
+        names = tuple(player.name for player in state.players)
+        last_loss: dict[int, int] = {}
+        for round_ in state.rounds:
+            for chip_match in round_.matches:
+                if chip_match.winner_index is not None and chip_match.disposition == "played":
+                    loser = next(
+                        index for index in chip_match.players if index != chip_match.winner_index
+                    )
+                    last_loss[loser] = round_.number
+        for index, player in enumerate(state.players):
+            if player.chips == 0 and player.withdrawn_round is None and index in last_loss:
+                groups[last_loss[index]].append(index)
+    return _ranked_names(names, winner, groups)
+
+
+def _bracket_groups(state: TournamentState) -> dict[int, list[int]]:
+    groups: dict[int, list[int]] = defaultdict(list)
+    outcomes = resolved_outcomes(state)
+    double = state.draw.tournament_format == "Double Elimination"
+    terminal = "RESET" if "RESET" in outcomes else "GF"
+    final_priority = max(match.round_number for match in state.draw.matches) + 1
+    for match in state.draw.matches:
+        if double and match.section != "Losers" and match.identifier != terminal:
+            continue
+        loser = outcomes.get(match.identifier, (None, None))[1]
+        if loser is not None and loser not in state.withdrawn:
+            priority = final_priority if match.section == "Finals" else match.round_number
+            groups[priority].append(loser)
+    return groups
+
+
+def _ranked_names(
+    names: tuple[str, ...], winner: int | None, groups: dict[int, list[int]]
+) -> Places:
+    places: list[tuple[str, ...]] = [(), (), ()]
+    if winner is None:
+        return tuple(places)
+    places[0] = (names[winner],)
+    rank = 1
+    for round_number in sorted(groups, reverse=True):
+        if rank >= _PODIUM_COUNT:
+            break
+        players = groups[round_number]
+        places[rank] = tuple(names[index] for index in players)
+        rank += len(players)
+    return tuple(places)
+
+
+def _label(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    label.setWordWrap(True)
+    label.setMinimumSize(0, 0)
+    return label
+
+
+class _PodiumPlace(QWidget):
+    def __init__(self, rank: int, names: tuple[str, ...]) -> None:
+        super().__init__()
+        self.rank = rank
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        title = ["Winner", "2nd place", "3rd place"][rank - 1]
+        if len(names) > 1:
+            title = "Joint " + title
+        self.title_label = _label(title)
+        self.name_label = _label("\n".join(names) if names else "Not awarded")
+        self.name_label.setToolTip("\n".join(names))
+        self.name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.name_label.setObjectName("podiumWinnerName" if rank == 1 else f"podiumPlace{rank}")
+        self.setAccessibleName(f"{title}: {', '.join(names) if names else 'Not awarded'}")
+        layout.addWidget(self.title_label)
+        layout.addWidget(self.name_label, 1)
+        self.block = QFrame()
+        self.block.setObjectName("podiumStep")
+        colors = [("#f8dc83", "#d9ad3e"), ("#e1e7ed", "#a6b2bf"), ("#e9c4a4", "#ba875e")]
+        top, bottom = colors[rank - 1]
+        self.block.setStyleSheet(
+            "QFrame#podiumStep { border-radius: 10px; "
+            "background: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+            f"stop:0 {top}, stop:1 {bottom}); }}"
+        )
+        block_layout = QVBoxLayout(self.block)
+        self.number_label = _label(str(rank))
+        self.number_label.setStyleSheet("color: #453721; background: transparent;")
+        block_layout.addWidget(self.number_label)
+        layout.addWidget(self.block)
+
+    def fit(self, height: int) -> None:
+        ratios = [1.0, 0.83, 0.70]
+        self.setFixedHeight(max(0, round(height * ratios[self.rank - 1])))
+        self.block.setFixedHeight(max(0, round(height * [0.49, 0.34, 0.23][self.rank - 1])))
+        self._font(self.title_label, max(10, min(17, height / 18)), bold=True)
+        self._font(
+            self.name_label, max(12, min(34 if self.rank == 1 else 24, height / 10)), bold=True
+        )
+        self._font(self.number_label, max(16, min(64, height / 5)), bold=True)
+
+    @staticmethod
+    def _font(label: QLabel, size: float, *, bold: bool) -> None:
+        font = QFont(label.font())
+        font.setPointSizeF(size)
+        font.setBold(bold)
+        label.setFont(font)
+
+
+class _Podium(QWidget):
+    def __init__(self, places: Places) -> None:
+        super().__init__()
+        self.setObjectName("recapPodium")
+        self.setAccessibleName("Tournament podium")
+        self.setMinimumHeight(0)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 4, 0, 0)
+        layout.setSpacing(20)
+        layout.addStretch(1)
+        self.steps = [_PodiumPlace(rank, places[rank - 1]) for rank in [2, 1, 3]]
+        for step in self.steps:
+            step.setMaximumWidth(380)
+            layout.addWidget(step, 2, Qt.AlignmentFlag.AlignBottom)
+        layout.addStretch(1)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        for step in self.steps:
+            step.fit(max(0, event.size().height() - 12))
+        super().resizeEvent(event)
+
+
+class RecapContent(QWidget):
+    """Keep tables below the window midpoint, with their own scrollbars."""
+
+    def __init__(self, places: Places, tables: QWidget) -> None:
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
+        self.tables = tables
+        self.podium = _Podium(places)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(16)
+        layout.addWidget(self.podium)
+        layout.addWidget(tables, 1)
+
+    def _fit(self) -> None:
+        top = self.mapTo(self.window(), QPoint()).y()
+        height = max(0, self.window().height() // 2 - top - 16)
+        self.tables.setMaximumHeight(self.window().height() // 2)
+        if self.podium.height() != height:
+            self.podium.setFixedHeight(height)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        self._fit()
+        super().resizeEvent(event)
+
+    def moveEvent(self, event: QMoveEvent) -> None:
+        self._fit()
+        super().moveEvent(event)
