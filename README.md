@@ -98,6 +98,8 @@ bracket loss establishes third. A required bracket reset must finish before the
 recap appears. Use **View Bracket** to inspect the completed
 draw and **View Recap** to return. Reopening a completed save also shows the recap;
 undoing the final result restores the active bracket.
+Player records sort by wins, with ties ordered by how far each player reached
+in the bracket.
 
 ![Double elimination bracket with assigned tables and a dialog for selecting the match winner](docs/images/double_elimination_tournament.png)
 

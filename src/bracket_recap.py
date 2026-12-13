@@ -6,13 +6,15 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QScrollArea, QTreeWidgetItem, QVBoxLayout
 
 from chip_recap import ChipRecapView, _duration, _RecapTables, _RecordItem, _text
-from recap_podium import RecapContent, podium_places
+from recap_podium import RecapContent, _bracket_groups, podium_places
 from tournament_state import (
     TournamentState,
     champion_index,
     match_players,
     resolved_outcomes,
 )
+
+_WINS_COLUMN = 2
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,34 @@ def build_recap(state: TournamentState) -> BracketRecap:
     return BracketRecap(matches, tuple(wins), tuple(losses), tuple(streaks))
 
 
+def _advancement(state: TournamentState) -> tuple[int, ...]:
+    scores = [0] * len(state.draw.names)
+    for priority, players in _bracket_groups(state).items():
+        for player in players:
+            scores[player] = priority
+    winner = champion_index(state)
+    if winner is not None:
+        scores[winner] = max(scores) + 1
+    return tuple(scores)
+
+
+class _BracketRecordItem(_RecordItem):
+    def __init__(self, values: list[str], advancement: int) -> None:
+        super().__init__(values)
+        self._wins = int(values[_WINS_COLUMN])
+        self._advancement = advancement
+
+    def __lt__(self, other: QTreeWidgetItem) -> bool:
+        tree = self.treeWidget()
+        if (
+            tree is not None
+            and tree.sortColumn() == _WINS_COLUMN
+            and isinstance(other, _BracketRecordItem)
+        ):
+            return (self._wins, self._advancement) < (other._wins, other._advancement)
+        return super().__lt__(other)
+
+
 class BracketRecapView(QScrollArea):
     def __init__(self) -> None:
         super().__init__()
@@ -107,6 +137,7 @@ class BracketRecapView(QScrollArea):
 
     @staticmethod
     def _players(state: TournamentState, recap: BracketRecap, layout: QVBoxLayout) -> None:
+        advancement = _advancement(state)
         layout.addWidget(_text("Player records", heading=True))
         table = ChipRecapView._table(
             ["Player", "Played", "Wins", "Losses", "Win %", "Best streak", "Status"],
@@ -124,7 +155,7 @@ class BracketRecapView(QScrollArea):
                 if index in state.withdrawn
                 else "Eliminated"
             )
-            item = _RecordItem(
+            item = _BracketRecordItem(
                 [
                     name,
                     str(played),
@@ -133,7 +164,8 @@ class BracketRecapView(QScrollArea):
                     f"{percent:.1f}%" if played else "—",
                     str(recap.streaks[index]),
                     status,
-                ]
+                ],
+                advancement[index],
             )
             for column, value in enumerate(
                 [played, wins, losses, percent, recap.streaks[index]], 1
@@ -141,7 +173,7 @@ class BracketRecapView(QScrollArea):
                 item.setData(column, Qt.ItemDataRole.UserRole, value)
             table.addTopLevelItem(item)
         table.setSortingEnabled(True)
-        table.sortItems(2, Qt.SortOrder.DescendingOrder)
+        table.sortItems(_WINS_COLUMN, Qt.SortOrder.DescendingOrder)
 
     def _matches(self, state: TournamentState, recap: BracketRecap, layout: QVBoxLayout) -> None:
         layout.addWidget(_text("Full match history", heading=True))

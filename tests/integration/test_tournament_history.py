@@ -6,13 +6,14 @@ from unittest.mock import patch
 import pytest
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QSplitter, QTextEdit
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QSplitter, QTextEdit, QTreeWidget
 
+from bracket_preview import build_preview
 from bracket_view import BracketView
 from chip_view import ChipView
 from main_menu import MainMenu, _PlayersDialog
 from tournament_file import ResultRecord, load_document
-from tournament_state import TournamentState
+from tournament_state import MatchProgress, TournamentState
 from tournament_storage import save_tournament
 
 
@@ -312,6 +313,69 @@ def _assert_chip_recap(window: MainMenu) -> None:
     assert not window.chip_view.recap.isHidden()
     assert window.chip_view.splitter.isHidden()
     _assert_recap_layout(window, window.chip_view)
+
+
+@pytest.mark.parametrize("reset_winner", [None, 0, 4])
+def test_double_recap_breaks_equal_wins_by_bracket_advancement(
+    window: MainMenu,
+    reset_winner: int | None,
+) -> None:
+    draw = build_preview(
+        ["Alex", "Zed", "Casey", "Drew", "Ellis", "Frankie", "Gray", "Harper"],
+        "Double Elimination",
+    )
+    results = [
+        ("W1", 0),
+        ("W2", 2),
+        ("W3", 4),
+        ("W4", 6),
+        ("W5", 0),
+        ("W6", 4),
+        ("W7", 0),
+        ("L1", 1),
+        ("L2", 5),
+        ("L3", 1),
+        ("L4", 5),
+        ("L5", 1),
+        ("L6", 4),
+        ("GF", 0 if reset_winner is None else 4),
+    ]
+    if reset_winner is not None:
+        results.append(("RESET", reset_winner))
+    state = TournamentState(
+        draw,
+        draw.names,
+        2,
+        draw_locked=True,
+        progress=tuple(
+            MatchProgress(identifier, "completed", winner) for identifier, winner in results
+        ),
+    )
+    window._present_tournament(state)
+    table = next(
+        table
+        for table in window.bracket_view.recap.findChildren(QTreeWidget)
+        if table.headerItem().text(0) == "Player"
+    )
+    names = [
+        item.text(0)
+        for index in range(table.topLevelItemCount())
+        if (item := table.topLevelItem(index)) is not None
+    ]
+    winner, runner_up = (
+        ("Ellis", "Alex") if reset_winner == draw.names.index("Ellis") else ("Alex", "Ellis")
+    )
+    assert names[0] == winner
+    assert names.index(runner_up) < names.index("Zed")
+    table.sortItems(5, Qt.SortOrder.DescendingOrder)
+    table.sortItems(2, Qt.SortOrder.DescendingOrder)
+    names = [
+        item.text(0)
+        for index in range(table.topLevelItemCount())
+        if (item := table.topLevelItem(index)) is not None
+    ]
+    assert names[0] == winner
+    assert names.index(runner_up) < names.index("Zed")
 
 
 def _assert_recap_layout(window: MainMenu, view: BracketView | ChipView) -> None:
