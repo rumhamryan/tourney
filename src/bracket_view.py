@@ -51,16 +51,17 @@ from tournament_summary import TournamentSummary
 from ui_metrics import (
     BODY_POINT_SIZE,
     BUTTON_HEIGHT,
+    CARD_HEIGHT,
+    CARD_WIDTH,
     LAYOUT_SPACING,
     OPERATOR_DIALOG_SCALE,
     PAGE_MARGIN,
     PAGE_TITLE_POINT_SIZE,
 )
 
-_CARD_WIDTH = 384
-_CARD_HEIGHT = 164
 _COLUMN_STEP = 460
 _ROW_STEP = 204
+_TIMER_WIDTH = 120
 _LINE_WIDTH = 2.0
 _MIN_ZOOM = 25
 _MAX_ZOOM = 200
@@ -292,8 +293,6 @@ class BracketView(QWidget):
         self.scheduling = False
         self.read_only = False
         self.match_rects: dict[str, QRectF] = {}
-        self._card_width = float(_CARD_WIDTH)
-        self._card_height = float(_CARD_HEIGHT)
         self._timer_items: list[tuple[QGraphicsTextItem, QRectF, MatchProgress]] = []
         self._start_clock()
         self.summary_label = TournamentSummary()
@@ -474,7 +473,6 @@ class BracketView(QWidget):
             matches=self.tournament.progress if self.tournament is not None else None,
             finished=self.tournament is not None and tournament_finished(self.tournament),
         )
-        self._measure_cards()
         self._timer_items.clear()
         self.scene.clear()
         self.scene.setBackgroundBrush(self.palette().brush(QPalette.ColorRole.Window))
@@ -543,19 +541,6 @@ class BracketView(QWidget):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.result_requested.emit(*dialog.selection())
 
-    def _measure_cards(self) -> None:
-        font = QFont(self.font())
-        font.setPointSize(BODY_POINT_SIZE)
-        self._card_height = max(_CARD_HEIGHT, 136 + 2 * QFontMetrics(font).lineSpacing()) + 32
-        font.setBold(True)
-        metrics = QFontMetrics(font)
-        self._card_width = max(
-            _CARD_WIDTH,
-            metrics.horizontalAdvance("W31")
-            + metrics.horizontalAdvance(f"Table {self.table_count}")
-            + 40,
-        )
-
     def _place_section(self, matches: list[PreviewMatch], top: float) -> float:
         if not matches:
             self._text("Loser of W1 advances to the grand final.", QPointF(20, top + 44))
@@ -563,29 +548,24 @@ class BracketView(QWidget):
         rounds: dict[int, list[PreviewMatch]] = {}
         for match in matches:
             rounds.setdefault(match.round_number, []).append(match)
-        height = max(len(group) for group in rounds.values()) * (
-            self._card_height + _ROW_STEP - _CARD_HEIGHT
-        )
+        height = max(len(group) for group in rounds.values()) * _ROW_STEP
         for round_number, group in rounds.items():
-            x = 20 + (round_number - 1) * (self._card_width + _COLUMN_STEP - _CARD_WIDTH)
+            x = 20 + (round_number - 1) * _COLUMN_STEP
             for index, match in enumerate(group):
-                y = top + (index + 0.5) * height / len(group) - self._card_height / 2
-                self._card(match, QRectF(x, y, self._card_width, self._card_height))
+                y = top + (index + 0.5) * height / len(group) - CARD_HEIGHT / 2
+                self._card(match, QRectF(x, y, CARD_WIDTH, CARD_HEIGHT))
         return top + height
 
     def _place_finals(self, draw: Draw) -> None:
         columns = max(match.round_number for match in draw.matches if match.section != "Finals")
-        column_step = self._card_width + _COLUMN_STEP - _CARD_WIDTH
-        x = 20 + columns * column_step
+        x = 20 + columns * _COLUMN_STEP
         upper = [rect.center().y() for key, rect in self.match_rects.items() if key.startswith("W")]
         lower = [rect.center().y() for key, rect in self.match_rects.items() if key.startswith("L")]
         y = (sum(upper) / len(upper) + (sum(lower) / len(lower) if lower else max(upper) + 160)) / 2
         for match in draw.matches:
             if match.section == "Finals":
-                self._card(
-                    match, QRectF(x, y - self._card_height / 2, self._card_width, self._card_height)
-                )
-                x += column_step
+                self._card(match, QRectF(x, y - CARD_HEIGHT / 2, CARD_WIDTH, CARD_HEIGHT))
+                x += _COLUMN_STEP
 
     def _set_column_headings(self, draw: Draw) -> None:
         """Build the complete header once per draw, independently of the viewport."""
@@ -595,7 +575,7 @@ class BracketView(QWidget):
             section = "Final" if match.section == "Finals" else "Round"
             label = f"{section} {match.round_number}"
             column = QRectF(rectangle)
-            column.setWidth(self._card_width + _COLUMN_STEP - _CARD_WIDTH)
+            column.setWidth(_COLUMN_STEP)
             column.moveCenter(rectangle.center())
             columns.setdefault(column.center().x(), (label, column))
         self.graphics.columns = tuple(columns[key] for key in sorted(columns))
@@ -668,7 +648,8 @@ class BracketView(QWidget):
             if won:
                 label.setDefaultTextColor(QColor(_winner_green(card.brush().color())))
         if note := self._match_note(match, progress):
-            self._card_note(note, origin + QPointF(12, 116))
+            timed = progress is not None and progress.started_at_ms is not None
+            self._card_note(note, origin + QPointF(12, 116), timed=timed)
         self._timer_badge(progress, rectangle)
 
     def _timer_badge(self, progress: MatchProgress | None, rectangle: QRectF) -> None:
@@ -683,9 +664,10 @@ class BracketView(QWidget):
         self.summary_label.refresh()
         for item, rectangle, progress in self._timer_items:
             item.setPlainText(_timer_text(progress.started_at_ms, progress.finished_at_ms))
+            item.setScale(min(1.0, _TIMER_WIDTH / item.boundingRect().width()))
             item.setPos(
-                rectangle.right() - 12 - item.boundingRect().width(),
-                rectangle.bottom() - 8 - item.boundingRect().height(),
+                rectangle.right() - 12 - item.sceneBoundingRect().width(),
+                rectangle.bottom() - 8 - item.sceneBoundingRect().height(),
             )
 
     def _table_badge(self, progress: MatchProgress | None, rectangle: QRectF) -> None:
@@ -694,31 +676,26 @@ class BracketView(QWidget):
         assert progress.table_number is not None
         text = f"Table {progress.table_number}"
         item = self._text(text, rectangle.topLeft() + QPointF(12, 8), bold=True)
-        item.setX(rectangle.right() - 12 - item.boundingRect().width())
+        item.setScale(min(1.0, (CARD_WIDTH - 112) / item.boundingRect().width()))
+        item.setX(rectangle.right() - 12 - item.sceneBoundingRect().width())
         background = self.palette().color(QPalette.ColorRole.Base)
         item.setDefaultTextColor(QColor(_winner_green(background)))
         labels = {table.number: table.label for table in self.tournament.table_labels}
         item.setToolTip(labels.get(progress.table_number, text))
 
-    def _card_note(self, text: str, position: QPointF) -> None:
+    def _card_note(self, text: str, position: QPointF, *, timed: bool) -> None:
+        width = CARD_WIDTH - 32 - (_TIMER_WIDTH if timed else 0)
         item = self._text(text, position, color_role=QPalette.ColorRole.Text)
-        item.setTextWidth(self._card_width - 24)
         item.setToolTip(text)
         metrics = QFontMetrics(item.font())
-        candidate = metrics.elidedText(
-            text, Qt.TextElideMode.ElideRight, round(2 * (self._card_width - 32))
-        )
-        item.setPlainText(candidate)
-        while len(candidate) > 1 and item.boundingRect().height() > 2 * metrics.lineSpacing() + 8:
-            candidate = candidate[:-2].rstrip() + "…"
-            item.setPlainText(candidate)
+        item.setPlainText(metrics.elidedText(text, Qt.TextElideMode.ElideRight, 2 * width))
+        item.setTextWidth(width)
+        item.setScale(min(1.0, 40 / item.boundingRect().height()))
 
     def _card_text(self, text: str, position: QPointF, *, bold: bool = False) -> QGraphicsTextItem:
         item = self._text(text, position, bold=bold, color_role=QPalette.ColorRole.Text)
         item.setPlainText(
-            QFontMetrics(item.font()).elidedText(
-                text, Qt.TextElideMode.ElideRight, round(self._card_width - 32)
-            )
+            QFontMetrics(item.font()).elidedText(text, Qt.TextElideMode.ElideRight, CARD_WIDTH - 32)
         )
         item.setToolTip(text)
         return item

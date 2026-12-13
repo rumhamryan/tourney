@@ -40,14 +40,13 @@ from tournament_summary import TournamentSummary
 from ui_metrics import (
     BODY_POINT_SIZE,
     BUTTON_HEIGHT,
+    CARD_HEIGHT,
+    CARD_WIDTH,
     LAYOUT_SPACING,
     OPERATOR_DIALOG_SCALE,
     PAGE_MARGIN,
     PAGE_TITLE_POINT_SIZE,
 )
-
-_CARD_WIDTH = 384
-_CARD_HEIGHT = 164
 
 
 def _label(text: str, *, bold: bool = False) -> QLabel:
@@ -374,8 +373,8 @@ class ChipView(QWidget):
         for button in [self.undo_button, self.players_button, self.back_button]:
             button.setMinimumHeight(round(BUTTON_HEIGHT * scale))
         for card in self.match_cards.values():
-            card.setMinimumWidth(round(_CARD_WIDTH * scale))
-            card.setFixedHeight(round(_CARD_HEIGHT * scale))
+            card.setMinimumWidth(round(CARD_WIDTH * scale))
+            card.setFixedHeight(round(CARD_HEIGHT * scale))
             for label in card.findChildren(QLabel):
                 label_font = QFont(label.font())
                 label_font.setPointSizeF(BODY_POINT_SIZE * scale)
@@ -476,7 +475,7 @@ class ChipView(QWidget):
             return
         spacing = round(LAYOUT_SPACING * self._scale)
         columns = max(
-            1, self.match_scroll.viewport().width() // (round(_CARD_WIDTH * self._scale) + spacing)
+            1, self.match_scroll.viewport().width() // (round(CARD_WIDTH * self._scale) + spacing)
         )
         for column in range(max(columns, self._columns)):
             self._grid.setColumnStretch(column, int(column < columns))

@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -2800,7 +2800,7 @@ def test_full_hd_controls_are_readable_and_menu_is_centered(
 
 @pytest.mark.parametrize("player_count", [2, 8, 32])
 @pytest.mark.parametrize("tournament_format", ["Single Elimination", "Double Elimination"])
-def test_full_hd_bracket_text_fits_inside_larger_match_boxes(
+def test_full_hd_bracket_text_fits_inside_chip_sized_match_boxes(
     menu: MainMenu,
     application: QApplication,
     player_count: int,
@@ -2813,6 +2813,7 @@ def test_full_hd_bracket_text_fits_inside_larger_match_boxes(
     minimum_card_width = 300
     minimum_font_points = 14
     for rectangle in view.match_rects.values():
+        assert rectangle.size().toSize() == QSize(384, 164)
         visible_width = view.graphics.mapFromScene(rectangle).boundingRect().width()
         assert visible_width >= minimum_card_width
         for item in view.scene.items(rectangle):
