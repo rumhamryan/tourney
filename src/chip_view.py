@@ -409,7 +409,6 @@ class ChipView(QWidget):
                 self.round_selector.addItem(f"Round {previous.number}")
             self.round_selector.setEnabled(len(state.rounds) > 1)
         self._show_matches(0, preserve_scroll=True)
-        self.title_label.setText("Chip Tournament · Recap" if finished else "Chip Tournament")
         self.splitter.setVisible(not finished)
         self.recap.setVisible(finished)
         self.status_label.setVisible(not finished)

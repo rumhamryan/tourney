@@ -443,6 +443,9 @@ def _assert_podium_alignment(content: RecapContent) -> None:
 
 
 def _assert_recap_layout(window: MainMenu, view: BracketView | ChipView) -> None:
+    assert view.title_label.text() == (
+        "Chip Tournament" if isinstance(view, ChipView) else "Tournament"
+    )
     content = view.recap.widget()
     assert isinstance(content, RecapContent)
     labels = [label.text() for label in content.findChildren(QLabel)]

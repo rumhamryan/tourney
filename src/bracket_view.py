@@ -511,7 +511,7 @@ class BracketView(QWidget):
             widget.setVisible(not visible)
         self.recap_button.setText("View &Bracket" if visible else "View &Recap")
         if visible:
-            self.title_label.setText("Tournament Recap")
+            self.title_label.setText("Tournament")
         elif self.tournament is not None and self.tournament.draw_locked:
             self.title_label.setText("Tournament Bracket")
 
