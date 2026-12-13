@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from bracket_preview import Draw, PreviewMatch, Source
+from bracket_recap import BracketRecapView
 from tournament_state import (
     MatchProgress,
     Outcome,
@@ -371,13 +372,21 @@ class BracketView(QWidget):
         self.hint_label.setWordWrap(True)
         layout.addLayout(self._title_row())
         layout.addWidget(self.summary_label)
+        layout.addWidget(self.file_label)
         layout.addWidget(self.hint_label)
         layout.addWidget(self.status_label)
-        layout.addWidget(self.file_label)
         layout.addWidget(self.graphics, 1)
+        self.recap = BracketRecapView()
+        self.recap.hide()
+        layout.addWidget(self.recap, 1)
+        self.recap_button = QPushButton("View &Bracket")
+        self.recap_button.setAutoDefault(False)
+        self.recap_button.hide()
+        self.recap_button.clicked.connect(self._toggle_recap)
         actions = QHBoxLayout()
         actions.addWidget(self.undo_button)
         actions.addWidget(self.players_button)
+        actions.addWidget(self.recap_button)
         actions.addWidget(self.back_button)
         layout.addLayout(actions)
         self._connect_keyboard()
@@ -391,7 +400,7 @@ class BracketView(QWidget):
         self._page_layout.setContentsMargins(margin, margin, margin, margin)
         self._page_layout.setSpacing(round(LAYOUT_SPACING * scale))
         self.status_label.setMinimumHeight(round(32 * scale))
-        for button in [self.undo_button, self.players_button, self.back_button]:
+        for button in [self.undo_button, self.players_button, self.recap_button, self.back_button]:
             button.setMinimumHeight(round(BUTTON_HEIGHT * scale))
         self.zoom_slider.setMinimumWidth(round(120 * scale))
         self.zoom_slider.setMaximumWidth(round(240 * scale))
@@ -416,7 +425,7 @@ class BracketView(QWidget):
         self.zoom_slider.setValue(_DEFAULT_ZOOM)
 
     def _connect_keyboard(self) -> None:
-        for button in [self.undo_button, self.players_button, self.back_button]:
+        for button in [self.undo_button, self.players_button, self.recap_button, self.back_button]:
             self._button_shortcuts(button)
         undo = QShortcut(QKeySequence(QKeySequence.StandardKey.Undo), self)
         undo.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -484,14 +493,37 @@ class BracketView(QWidget):
         self.graphics._refresh_headings()
         self.set_scheduling(self.scheduling)
         self._show_completion()
+        self._show_recap()
+
+    def _show_recap(self) -> None:
+        finished = self.tournament is not None and tournament_finished(self.tournament)
+        self.recap_button.setVisible(finished)
+        self._set_recap_visible(finished)
+        if finished and self.tournament is not None:
+            self.recap.show_tournament(self.tournament)
+
+    def _toggle_recap(self) -> None:
+        self._set_recap_visible(self.recap.isHidden())
+
+    def _set_recap_visible(self, visible: bool) -> None:
+        self.recap.setVisible(visible)
+        self.status_label.setVisible(not visible)
+        self.graphics.setVisible(not visible)
+        for widget in [self.zoom_label, self.zoom_slider, self.zoom_percentage, self.hint_label]:
+            widget.setVisible(not visible)
+        self.recap_button.setText("View &Bracket" if visible else "View &Recap")
+        if visible:
+            self.title_label.setText("Tournament Recap")
+        elif self.tournament is not None and self.tournament.draw_locked:
+            self.title_label.setText("Tournament Bracket")
 
     def _show_completion(self) -> None:
         if self.tournament is not None:
             champion = champion_index(self.tournament)
             if champion is not None:
-                self.status_label.setText(f"Champion: {self.tournament.draw.names[champion]}")
+                self.status_label.setText(f"Winner: {self.tournament.draw.names[champion]}")
             elif tournament_finished(self.tournament):
-                self.status_label.setText("Tournament finished · No champion")
+                self.status_label.setText("Tournament finished · No winner")
 
     def set_scheduling(self, busy: bool) -> None:
         """Disable result entry while a scheduling snapshot is being computed."""

@@ -89,6 +89,16 @@ players to their assigned tables. When a match finishes, click its card and
 select the winner's name in the result dialog. Tourney advances the winner,
 updates the bracket, and assigns available matches to free tables.
 
+Completed single and double elimination tournaments open a recap with a prominent winner's
+podium in the top half of the window. Player records and match history stay in
+the bottom half, side by side at 1080p and stacked in narrower windows.
+In single elimination, semifinal losers share third place. In double elimination,
+the deciding final establishes first and second place, and the last losers'
+bracket loss establishes third. A required bracket reset must finish before the
+recap appears. Use **View Bracket** to inspect the completed
+draw and **View Recap** to return. Reopening a completed save also shows the recap;
+undoing the final result restores the active bracket.
+
 ![Double elimination bracket with assigned tables and a dialog for selecting the match winner](docs/images/double_elimination_tournament.png)
 
 ## Run a chip tournament
@@ -97,6 +107,18 @@ Click an active matchup and select the winner. The loser loses **one chip**;
 the winner keeps their current chips. A player who reaches zero is marked
 **Eliminated**. After every match in the round finishes, Tourney creates the
 next round's pairings automatically.
+
+When a chip tournament finishes, the tournament screen becomes a recap with a
+winner's podium above sortable player records and full match history. Podium
+places follow elimination rounds, with tied players sharing a place and
+withdrawn players excluded. The tables stay in the bottom half of the window,
+side by side at 1080p and stacked in narrower windows. Reopening
+a completed save shows the same recap; Undo Last Action returns to play when
+the corrected tournament is no longer finished.
+
+Played records and streaks exclude byes and forfeits. Match durations are measured
+from table assignment to result entry, including breaks. Older untimed matches
+display an unavailable duration.
 
 ![Chip tournament showing the leaderboard, assigned tables, waiting matches, and winner selection](docs/images/chip_tournament.png)
 

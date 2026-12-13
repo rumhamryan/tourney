@@ -183,7 +183,7 @@ def test_chip_last_survivor_displays_champion_and_empty_grid(
     _start_chip_players(chip_entry, [2, 1], 6)
     _choose_chip_winner(menu, "R1M1")
     assert not menu.chip_view.match_cards
-    assert menu.chip_view.status_label.text() == "Champion: Player 1"
+    assert menu.chip_view.status_label.text() == "Winner: Player 1"
     assert menu.chip_tournament is not None
     assert [player.chips for player in menu.chip_tournament.players] == [2, 0]
 
@@ -228,7 +228,7 @@ def test_chip_match_and_winner_support_keyboard(menu: MainMenu, chip_entry: Play
 
     QTimer.singleShot(0, choose)
     QTest.keyClick(card, Qt.Key.Key_Return)
-    assert menu.chip_view.status_label.text() == "Champion: Player 2"
+    assert menu.chip_view.status_label.text() == "Winner: Player 2"
 
 
 def test_chip_pending_matches_cannot_record_results(
@@ -377,7 +377,7 @@ def test_chip_champion_save_load_keeps_champion_visible(
     save_chip_tournament(path, state)
     with patch("main_menu.QFileDialog.getOpenFileName", return_value=(str(path), "")):
         menu._load_tournament()
-    assert menu.chip_view.status_label.text() == "Champion: Player 1"
+    assert menu.chip_view.status_label.text() == "Winner: Player 1"
     assert not menu.chip_view.match_cards
 
 
@@ -414,7 +414,11 @@ def test_start_assigns_tables_and_recording_winner_refills_them(
     _wait_scheduling(menu)
     assert menu.tournament is not None and menu.tournament.draw_locked
     assert menu.tournament.progress == (MatchProgress("W1", "in_progress", table_number=1),)
-    assert [button.text() for button in menu.bracket_view.findChildren(QPushButton)] == [
+    assert [
+        button.text()
+        for button in menu.bracket_view.findChildren(QPushButton)
+        if not button.isHidden()
+    ] == [
         "&Undo Last Action",
         "&Players…",
         "&Back to Menu",
@@ -627,7 +631,7 @@ def test_click_active_match_records_result_and_shows_champion(
     _wait_scheduling(menu)
     assert menu.tournament is not None
     assert menu.tournament.progress[0].winner_index == 1
-    assert "Champion: Bob" in view.status_label.text()
+    assert "Winner: Bob" in view.status_label.text()
     with patch("bracket_view._ResultDialog") as dialog:
         _click_match(menu)
     dialog.assert_not_called()

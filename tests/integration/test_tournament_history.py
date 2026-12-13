@@ -4,10 +4,12 @@ from threading import Event
 from unittest.mock import patch
 
 import pytest
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QTextEdit
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QSplitter, QTextEdit
 
+from bracket_view import BracketView
+from chip_view import ChipView
 from main_menu import MainMenu, _PlayersDialog
 from tournament_file import ResultRecord, load_document
 from tournament_state import TournamentState
@@ -306,6 +308,79 @@ def test_legacy_file_is_exact_and_viewing_only(window: MainMenu, tmp_path: Path)
     assert "Viewing only" in window.bracket_view.file_label.text()
 
 
+def _assert_chip_recap(window: MainMenu) -> None:
+    assert not window.chip_view.recap.isHidden()
+    assert window.chip_view.splitter.isHidden()
+    _assert_recap_layout(window, window.chip_view)
+
+
+def _assert_recap_layout(window: MainMenu, view: BracketView | ChipView) -> None:
+    content = view.recap.widget()
+    assert content is not None
+    labels = [label.text() for label in content.findChildren(QLabel)]
+    assert "Champion’s path" not in labels
+    assert "Winner" in labels
+    assert "Event totals" not in labels
+    assert "Tournament highlights" not in labels
+    assert not any(text.startswith("Champion ·") for text in labels)
+    layout = view.layout()
+    assert layout is not None
+    assert layout.indexOf(view.file_label) == layout.indexOf(view.summary_label) + 1
+    splitter = content.findChild(QSplitter)
+    assert splitter is not None
+    window.resize(1920, 1080)
+    QApplication.processEvents()
+    assert splitter.orientation() == Qt.Orientation.Horizontal
+    assert splitter.mapTo(window, QPoint()).y() >= window.height() // 2
+    assert splitter.height() <= window.height() // 2
+    assert content.findChild(QLabel, "podiumWinnerName") is not None
+    window.resize(1280, 800)
+    QApplication.processEvents()
+    assert splitter.orientation() == Qt.Orientation.Vertical
+    assert splitter.mapTo(window, QPoint()).y() >= window.height() // 2
+    assert splitter.height() <= window.height() // 2
+
+
+@pytest.mark.parametrize(
+    "format_,finals",
+    [
+        ("Single Elimination", [("W3", 0)]),
+        ("Double Elimination", [("W3", 0), ("L1", 1), ("L2", 1), ("GF", 0)]),
+        ("Double Elimination", [("W3", 0), ("L1", 1), ("L2", 1), ("GF", 1), ("RESET", 0)]),
+        ("Double Elimination", [("W3", 0), ("L1", 1), ("L2", 1), ("GF", 1), ("RESET", 1)]),
+    ],
+)
+def test_bracket_recap_finish_reload_and_undo(
+    window: MainMenu,
+    tmp_path: Path,
+    format_: str,
+    finals: list[tuple[str, int]],
+) -> None:
+    path = tmp_path / "single-recap.json"
+    start(window, path, format_)
+    assert window.bracket_view.recap.isHidden()
+    for identifier, winner in [("W1", 0), ("W2", 2), *finals]:
+        window._record_result(identifier, winner)
+        wait(window)
+        if identifier == "GF" and finals[-1][0] == "RESET":
+            assert window.bracket_view.recap.isHidden()
+    assert not window.bracket_view.recap.isHidden()
+    assert window.bracket_view.graphics.isHidden()
+    _assert_recap_layout(window, window.bracket_view)
+    window.bracket_view.recap_button.click()
+    assert not window.bracket_view.graphics.isHidden()
+    with patch("main_menu.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+        window._load_tournament()
+    wait(window)
+    assert not window.bracket_view.recap.isHidden()
+    with patch("main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.Yes):
+        window.bracket_view.undo_button.click()
+    wait(window)
+    assert window.bracket_view.recap.isHidden()
+    assert not window.bracket_view.graphics.isHidden()
+    assert window.bracket_view.recap_button.isHidden()
+
+
 def test_chip_round_and_champion_undo_survive_reload(window: MainMenu, tmp_path: Path) -> None:
     path = tmp_path / "chips.json"
     window.player_entry.restore_chip_setup(["Same"] * 4, [1] * 4, 2)
@@ -315,23 +390,28 @@ def test_chip_round_and_champion_undo_survive_reload(window: MainMenu, tmp_path:
     ):
         window._show_preview("Chip Tournament", ["Same"] * 4, 2)
     original = window.chip_tournament
+    assert window.chip_view.recap.isHidden()
     window._record_chip_result("R1M1", 0)
     with patch("chip_tournament.shuffle"):
         window._record_chip_result("R1M2", 2)
     second_round = window.chip_tournament
     window._record_chip_result("R2M1", 0)
-    assert window.chip_view.status_label.text() == "Champion: Same"
+    assert window.chip_view.status_label.text() == "Winner: Same"
+    _assert_chip_recap(window)
     with (
         patch("main_menu.QFileDialog.getOpenFileName", return_value=(str(path), "")),
         patch("chip_tournament.shuffle", side_effect=AssertionError("redraw")),
     ):
         window._load_tournament()
+    assert not window.chip_view.recap.isHidden()
     assert window._undo_description() == (
         "Do you want to return table 1 assignment from unassigned back to R2M1?"
     )
     with patch("main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.Yes):
         window.chip_view.undo_button.click()
         assert window.chip_tournament == second_round
+        assert window.chip_view.recap.isHidden()
+        assert not window.chip_view.splitter.isHidden()
         description = window._undo_description()
         assert description == (
             "Do you want to return table 2 assignment from unassigned back to R1M2?"

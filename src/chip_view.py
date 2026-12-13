@@ -19,7 +19,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from chip_tournament import ChipMatch, ChipTournament, champion_index, validate_tournament
+from chip_recap import ChipRecapView
+from chip_tournament import (
+    ChipMatch,
+    ChipTournament,
+    champion_index,
+    tournament_finished,
+    validate_tournament,
+)
 from tournament_state import _timer_text
 from ui_metrics import (
     BODY_POINT_SIZE,
@@ -245,8 +252,8 @@ class ChipView(QWidget):
         self._layout = QVBoxLayout(self)
         self._layout.addWidget(self.title_label)
         self._layout.addWidget(self.summary_label)
-        self._layout.addWidget(self.status_label)
         self._layout.addWidget(self.file_label)
+        self._layout.addWidget(self.status_label)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self._build_leaderboard()
@@ -255,6 +262,9 @@ class ChipView(QWidget):
         self.splitter.setStretchFactor(1, 3)
         self.splitter.setSizes([350, 1050])
         self._layout.addWidget(self.splitter, 1)
+        self.recap = ChipRecapView()
+        self.recap.hide()
+        self._layout.addWidget(self.recap, 1)
         footer = QHBoxLayout()
         footer.addWidget(self.undo_button)
         footer.addWidget(self.players_button)
@@ -339,19 +349,26 @@ class ChipView(QWidget):
         validate_tournament(state)
         self.tournament = state
         round_ = state.rounds[-1]
+        finished = tournament_finished(state)
+        summary_type = "Chip Tournament" if finished else f"Round {round_.number}"
         table_word = "table" if state.table_count == 1 else "tables"
         self.summary_label.setText(
-            f"Round {round_.number} · {len(state.players)} players · "
-            f"{state.table_count} {table_word}"
+            f"{summary_type} · {len(state.players)} players · {state.table_count} {table_word}"
         )
         champion = champion_index(state)
         self.status_label.setText(
-            f"Champion: {state.players[champion].name}"
+            f"Winner: {state.players[champion].name}"
             if champion is not None
             else f"{sum(player.chips > 0 for player in state.players)} players remaining"
         )
         self._show_leaderboard(state)
         self._show_matches(state)
+        self.title_label.setText("Chip Tournament · Recap" if finished else "Chip Tournament")
+        self.splitter.setVisible(not finished)
+        self.recap.setVisible(finished)
+        self.status_label.setVisible(not finished)
+        if finished:
+            self.recap.show_tournament(state)
         self._apply_scale(self._scale)
 
     def _show_leaderboard(self, state: ChipTournament) -> None:

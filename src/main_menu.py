@@ -110,7 +110,7 @@ def _participant_status(state: TournamentSnapshot, index: int) -> str:
             if match.table_number is not None and index in match.players
         }
     if champion == index:
-        return "Champion"
+        return "Winner"
     if index not in eligible:
         return "Eliminated"
     if assignments:
@@ -811,7 +811,7 @@ class MainMenu(QDialog):
             champion_index(after) if isinstance(after, TournamentState) else chip_champion(after)
         )
         if champion is not None:
-            lines.append(f"The tournament will finish. Champion: {names[champion]}.")
+            lines.append(f"The tournament will finish. Winner: {names[champion]}.")
         lines.append(
             "Completed results will remain unchanged. You can reverse this using Undo Last Action."
         )
