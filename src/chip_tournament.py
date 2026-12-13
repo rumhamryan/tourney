@@ -2,8 +2,11 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from itertools import combinations
 from random import choice, shuffle
 from time import time_ns
+
+from ortools.sat.python import cp_model
 
 from tournament_state import _validate_timing
 
@@ -13,6 +16,8 @@ _MIN_PLAYERS = 2
 _MAX_PLAYERS = 32
 _MAX_NUMBER = 2**31 - 1
 _MATCH_PLAYERS = 2
+_BYE_PLAYER = -1
+_REMATCH_PENALTY = 2
 
 
 @dataclass(frozen=True)
@@ -247,6 +252,65 @@ def _dispatch(state: ChipTournament) -> ChipTournament:
     return replace(state, rounds=(*state.rounds[:-1], replace(round_, matches=tuple(matches))))
 
 
+def _last_opponents(state: ChipTournament) -> dict[int, int]:
+    previous: dict[int, int] = {}
+    for round_ in state.rounds:
+        for match in round_.matches:
+            if match.disposition == "played" and match.winner_index is not None:
+                first, second = match.players
+                previous[first], previous[second] = second, first
+    return previous
+
+
+def _pair_cost(pair: tuple[int, int], previous: dict[int, int], last_bye: int | None) -> int:
+    first, second = pair
+    if second == _BYE_PLAYER:
+        return int(first == last_bye)
+    return _REMATCH_PENALTY * int(previous.get(first) == second or previous.get(second) == first)
+
+
+def _optimal_pairs(
+    state: ChipTournament, alive: list[int], bye: int | None, previous: dict[int, int]
+) -> tuple[int | None, tuple[tuple[int, int], ...]]:
+    nodes = [*alive, bye, _BYE_PLAYER] if bye is not None else alive
+    least = min(state.players[index].byes for index in nodes if index != _BYE_PLAYER)
+    eligible_byes = {
+        index for index in nodes if index != _BYE_PLAYER and state.players[index].byes == least
+    }
+    model = cp_model.CpModel()
+    edges = {
+        pair: model.new_bool_var(f"pair_{pair[0]}_{pair[1]}")
+        for pair in combinations(nodes, 2)
+        if pair[1] != _BYE_PLAYER or pair[0] in eligible_byes
+    }
+    for player in nodes:
+        model.add_exactly_one(variable for pair, variable in edges.items() if player in pair)
+    last_bye = state.rounds[-1].bye_index if state.rounds else None
+    model.minimize(sum(_pair_cost(pair, previous, last_bye) * var for pair, var in edges.items()))
+    solver = cp_model.CpSolver()
+    solver.parameters.num_search_workers = 1
+    if solver.solve(model) != cp_model.OPTIMAL:
+        raise ValueError("Could not determine fair chip tournament pairings.")
+    selected = [pair for pair, variable in edges.items() if solver.value(variable)]
+    selected_bye = next((first for first, second in selected if second == _BYE_PLAYER), None)
+    return selected_bye, tuple(pair for pair in selected if pair[1] != _BYE_PLAYER)
+
+
+def _pair_round(
+    state: ChipTournament, alive: list[int], bye: int | None
+) -> tuple[int | None, tuple[tuple[int, int], ...]]:
+    previous = _last_opponents(state)
+    pairs = tuple(zip(alive[::2], alive[1::2], strict=True))
+    last_bye = state.rounds[-1].bye_index if state.rounds else None
+    if all(_pair_cost(pair, previous, last_bye) == 0 for pair in pairs) and (
+        bye is None or bye != last_bye
+    ):
+        return bye, pairs
+    if bye is None and len(alive) == _MATCH_PLAYERS:
+        return bye, pairs
+    return _optimal_pairs(state, alive, bye, previous)
+
+
 def _next_round(state: ChipTournament) -> ChipTournament:
     alive = [index for index, player in enumerate(state.players) if player.chips > 0]
     players = list(state.players)
@@ -255,12 +319,13 @@ def _next_round(state: ChipTournament) -> ChipTournament:
         least = min(players[index].byes for index in alive)
         bye = choice([index for index in alive if players[index].byes == least])
         alive.remove(bye)
-        players[bye] = replace(players[bye], byes=players[bye].byes + 1)
     shuffle(alive)
+    bye, pairs = _pair_round(state, alive, bye)
+    if bye is not None:
+        players[bye] = replace(players[bye], byes=players[bye].byes + 1)
     number = len(state.rounds) + 1
     matches = tuple(
-        ChipMatch(f"R{number}M{index // 2 + 1}", (alive[index], alive[index + 1]))
-        for index in range(0, len(alive), 2)
+        ChipMatch(f"R{number}M{index}", pair) for index, pair in enumerate(pairs, start=1)
     )
     return _dispatch(
         replace(

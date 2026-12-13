@@ -110,6 +110,13 @@ the winner keeps their current chips. A player who reaches zero is marked
 **Eliminated**. After every match in the round finishes, Tourney creates the
 next round's pairings automatically.
 
+New rounds avoid a player's last played opponent, even if a bye fell between
+their matches. A rematch is allowed only when needed to complete a round while
+keeping byes fair, such as when only two players remain. Byes go to players with
+the fewest previous byes among those still competing. Among equally fair draws,
+Tourney minimizes consecutive rematches and then avoids back-to-back byes.
+Existing pairings stay fixed when loading or resuming a saved round.
+
 When a chip tournament finishes, the tournament screen becomes a recap with a
 winner's podium above sortable player records and full match history. Podium
 places follow elimination rounds, with tied players sharing a place and

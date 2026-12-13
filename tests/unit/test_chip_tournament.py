@@ -5,12 +5,126 @@ from unittest.mock import patch
 import pytest
 
 from chip_tournament import (
+    ChipTournament,
     champion_index,
     record_result,
     resume_tournament,
     start_tournament,
     validate_tournament,
 )
+
+
+def _finish_round(state: ChipTournament) -> ChipTournament:
+    for match in state.rounds[-1].matches:
+        state = record_result(state, match.identifier, match.players[0])
+    return state
+
+
+def _all_pairs(players: tuple[int, ...]) -> Iterator[tuple[tuple[int, int], ...]]:
+    if not players:
+        yield ()
+        return
+    for index in range(1, len(players)):
+        remaining = players[1:index] + players[index + 1 :]
+        for pairs in _all_pairs(remaining):
+            yield ((players[0], players[index]), *pairs)
+
+
+def _draw_cost(
+    pairs: tuple[tuple[int, int], ...],
+    bye: int | None,
+    previous: dict[int, int],
+    last_bye: int | None,
+) -> tuple[int, int]:
+    repeats = sum(
+        previous.get(first) == second or previous.get(second) == first for first, second in pairs
+    )
+    return repeats, int(bye is not None and bye == last_bye)
+
+
+def _assert_best_available_round(state: ChipTournament) -> None:
+    previous: dict[int, int] = {}
+    for round_ in state.rounds[:-1]:
+        for match in round_.matches:
+            if match.disposition == "played" and match.winner_index is not None:
+                first, second = match.players
+                previous[first], previous[second] = second, first
+    current = state.rounds[-1]
+    alive = tuple(index for index, player in enumerate(state.players) if player.chips > 0)
+    counts = [
+        player.byes - int(index == current.bye_index) for index, player in enumerate(state.players)
+    ]
+    candidates: list[int | None] = (
+        [index for index in alive if counts[index] == min(counts[p] for p in alive)]
+        if len(alive) % 2
+        else [None]
+    )
+    assert current.bye_index in candidates
+    last_bye = state.rounds[-2].bye_index
+    best = min(
+        _draw_cost(pairs, bye, previous, last_bye)
+        for bye in candidates
+        for pairs in _all_pairs(tuple(index for index in alive if index != bye))
+    )
+    actual = _draw_cost(
+        tuple(match.players for match in current.matches), current.bye_index, previous, last_bye
+    )
+    assert actual == best
+
+
+@pytest.mark.parametrize("count", [2, 3, 5, 6, 7, 8])
+def test_draw_is_optimal_among_fair_byes_as_players_are_eliminated(count: int) -> None:
+    state = start_tournament(
+        [str(index) for index in range(count)], [1 + index % 3 for index in range(count)], count
+    )
+    while champion_index(state) is None:
+        state = _finish_round(state)
+        if champion_index(state) is None:
+            _assert_best_available_round(state)
+
+
+def test_next_round_avoids_previous_opponents() -> None:
+    state = start_tournament(["A", "B", "C", "D"], [3] * 4, 2)
+    original = {frozenset(match.players) for match in state.rounds[-1].matches}
+    state = _finish_round(state)
+    assert all(frozenset(match.players) not in original for match in state.rounds[-1].matches)
+
+
+@pytest.mark.parametrize("count", [3, 5, 7, 32])
+def test_rematches_are_avoided_across_byes_and_byes_stay_balanced(count: int) -> None:
+    state = start_tournament([str(index) for index in range(count)], [10] * count, count)
+    previous: dict[int, int] = {}
+    for _ in range(6):
+        for match in state.rounds[-1].matches:
+            first, second = match.players
+            assert previous.get(first) != second
+            assert previous.get(second) != first
+        for match in state.rounds[-1].matches:
+            first, second = match.players
+            previous[first], previous[second] = second, first
+        byes = [player.byes for player in state.players]
+        assert max(byes) - min(byes) <= 1
+        state = _finish_round(state)
+
+
+def test_equally_fair_bye_candidates_rotate_instead_of_back_to_back_byes() -> None:
+    state = start_tournament(["A", "B", "C", "D", "E"], [10] * 5, 5)
+    for _ in range(4):
+        state = _finish_round(state)
+    previous_bye = state.rounds[-1].bye_index
+    assert previous_bye is not None
+    with patch("chip_tournament.choice", return_value=previous_bye):
+        updated = _finish_round(state)
+    assert updated.rounds[-1].bye_index != previous_bye
+    assert sorted(player.byes for player in updated.players) == [1, 1, 1, 1, 2]
+
+
+def test_two_survivors_can_repeat_when_no_alternative_exists() -> None:
+    state = start_tournament(["A", "B"], [3, 3], 1)
+    first = state.rounds[-1].matches[0].players
+    state = _finish_round(state)
+    assert state.rounds[-1].matches[0].players == first
+    validate_tournament(state)
 
 
 @pytest.fixture(autouse=True)
