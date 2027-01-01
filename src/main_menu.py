@@ -457,12 +457,14 @@ class MainMenu(QDialog):
         self.bracket_view.result_requested.connect(self._record_result)
         self.bracket_view.undo_requested.connect(self._undo_result)
         self.bracket_view.players_requested.connect(self._show_players)
+        self.bracket_view.resume_requested.connect(self._resume_players)
         self.chip_view = ChipView()
         self.chip_view.back_requested.connect(self._show_menu)
         self.chip_view.save_requested.connect(self._save_tournament)
         self.chip_view.result_requested.connect(self._record_chip_result)
         self.chip_view.undo_requested.connect(self._undo_result)
         self.chip_view.players_requested.connect(self._show_players)
+        self.chip_view.resume_requested.connect(self._resume_players)
         self.pages = QStackedLayout(self)
         self.pages.setContentsMargins(0, 0, 0, 0)
         self.pages.addWidget(self.menu_page)
@@ -799,9 +801,21 @@ class MainMenu(QDialog):
             if not editable:
                 view.back_button.setText("&Back to Menu")
         self.chip_view.busy = busy
+        for held_card in self.bracket_view.held_cards.values():
+            enabled = editable and not busy
+            held_card.setCursor(
+                Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor
+            )
         assignments = self._active_assignments(self.chip_tournament) if self.chip_tournament else {}
         for identifier, card in self.chip_view.match_cards.items():
-            card.setEnabled(editable and not busy and identifier in assignments)
+            if card.held_players:
+                enabled = editable and not busy
+                card.setEnabled(enabled)
+                card.setCursor(
+                    Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor
+                )
+            else:
+                card.setEnabled(editable and not busy and identifier in assignments)
         self.player_entry.setEnabled(not busy)
         for button in self._menu_buttons():
             button.setEnabled(not busy)
@@ -885,6 +899,40 @@ class MainMenu(QDialog):
             elif dialog.action in {"hold", "resume"}:
                 self._set_player_hold(dialog.player_index, on_hold=dialog.action == "hold")
         dialog.deleteLater()
+
+    def _resume_players(self, player_indices: tuple[int, ...]) -> None:
+        if self.document is None or self._pending_document or self._saving or not player_indices:
+            return
+        state = self.document.state
+        names = _participant_names(state)
+        label = " and ".join(names[index] for index in player_indices)
+        answer = self._confirm_action(
+            f"Resume {label}?",
+            (
+                f"Return {label} to table scheduling? If a table is available, "
+                "their match will be assigned immediately."
+            ),
+            confirm_label="Resume",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        history = list(self.document.history)
+        try:
+            for index in player_indices:
+                previous = state
+                state = _apply_hold_change(state, index, on_hold=False)
+                history.append(HoldRecord(index, False, previous))
+        except ValueError as error:
+            self._show_warning("Could Not Resume Player", str(error))
+            return
+        candidate = TournamentDocument(state, tuple(history))
+        assert self.tournament_path is not None
+        if isinstance(state, TournamentState):
+            self._pending_document = candidate
+            self._pending_path = self.tournament_path
+            self._schedule_tables()
+        else:
+            self._commit_document(candidate, self.tournament_path)
 
     def _set_player_hold(self, player_index: int, *, on_hold: bool) -> None:
         if self.document is None or self._pending_document or self._saving:

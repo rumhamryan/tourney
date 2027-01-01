@@ -43,6 +43,7 @@ from tournament_state import (
     _resolve,
     _timer_text,
     champion_index,
+    hold_start_ms,
     match_players,
     resolved_outcomes,
     tournament_finished,
@@ -64,6 +65,9 @@ _COLUMN_STEP = 460
 _ROW_STEP = 204
 _TIMER_WIDTH = 120
 _LINE_WIDTH = 2.0
+_HOLD_YELLOW = "#facc15"
+_HOLD_WHITE = "#ffffff"
+_HOLD_BLINK_MS = 800
 _MIN_ZOOM = 25
 _MAX_ZOOM = 200
 _DEFAULT_ZOOM = 100
@@ -179,10 +183,13 @@ class _MatchCard(QGraphicsRectItem):
         self._callback = callback
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
+    def trigger(self) -> None:
+        self._callback(self._identifier)
+
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             event.accept()
-            self._callback(self._identifier)
+            self.trigger()
         else:
             super().mousePressEvent(event)
 
@@ -282,6 +289,7 @@ class BracketView(QWidget):
     result_requested = Signal(str, int)
     undo_requested = Signal()
     players_requested = Signal()
+    resume_requested = Signal(object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -292,6 +300,9 @@ class BracketView(QWidget):
         self.scheduling = False
         self.read_only = False
         self.match_rects: dict[str, QRectF] = {}
+        self.held_cards: dict[str, _MatchCard] = {}
+        self._hold_badge_items: list[QGraphicsTextItem] = []
+        self._hold_yellow = True
         self._timer_items: list[tuple[QGraphicsTextItem, QRectF, MatchProgress]] = []
         self._start_clock()
         self.summary_label = TournamentSummary()
@@ -315,6 +326,8 @@ class BracketView(QWidget):
         self._clock = QTimer(self)
         self._clock.timeout.connect(self._refresh_timers)
         self._clock.start(250)
+        self._hold_blink = QTimer(self)
+        self._hold_blink.timeout.connect(self._toggle_hold_color)
 
     def _build_zoom_controls(self) -> None:
         self._window_scale = 1.0
@@ -479,6 +492,8 @@ class BracketView(QWidget):
             finished=self.tournament is not None and tournament_finished(self.tournament),
         )
         self._timer_items.clear()
+        self.held_cards.clear()
+        self._hold_badge_items.clear()
         self.scene.clear()
         self.scene.setBackgroundBrush(self.palette().brush(QPalette.ColorRole.Window))
         self.match_rects.clear()
@@ -495,6 +510,7 @@ class BracketView(QWidget):
         self.graphics.verticalScrollBar().setValue(0)
         self.graphics._refresh_headings()
         self.set_scheduling(self.scheduling)
+        self._sync_hold_blink()
         self._show_completion()
         self._show_recap()
 
@@ -555,6 +571,29 @@ class BracketView(QWidget):
         dialog = _ResultDialog(self.tournament, self, match_id)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.result_requested.emit(*dialog.selection())
+
+    def _request_resume(self, players: tuple[int, ...]) -> None:
+        if self.scheduling or self.read_only or self.tournament is None or not players:
+            return
+        self.resume_requested.emit(players)
+
+    def _sync_hold_blink(self) -> None:
+        if self._hold_badge_items:
+            self._hold_yellow = True
+            self._apply_hold_color()
+            if not self._hold_blink.isActive():
+                self._hold_blink.start(_HOLD_BLINK_MS)
+        else:
+            self._hold_blink.stop()
+
+    def _toggle_hold_color(self) -> None:
+        self._hold_yellow = not self._hold_yellow
+        self._apply_hold_color()
+
+    def _apply_hold_color(self) -> None:
+        color = QColor(_HOLD_YELLOW if self._hold_yellow else _HOLD_WHITE)
+        for item in self._hold_badge_items:
+            item.setDefaultTextColor(color)
 
     def _place_section(self, matches: list[PreviewMatch], top: float) -> float:
         if not matches:
@@ -645,29 +684,66 @@ class BracketView(QWidget):
             if self.tournament is not None
             else None
         )
-        card = (
-            _MatchCard(rectangle, match.identifier, self._open_results)
-            if progress is not None and progress.status == "in_progress"
-            else QGraphicsRectItem(rectangle)
-        )
+        held_players = self._held_match_players(match)
+        card = self._build_card_frame(match, progress, rectangle, held_players)
         card.setPen(pen)
         card.setBrush(self.palette().brush(QPalette.ColorRole.Base))
         self.scene.addItem(card)
         origin = rectangle.topLeft()
         self._card_text(_display_match_id(match.identifier), origin + QPointF(12, 8), bold=True)
-        self._table_badge(progress, rectangle)
+        self._table_badge(progress, rectangle, held=bool(held_players))
         winner = progress.winner_index if progress is not None else None
         for source, offset in zip(match.slots, [44, 80], strict=True):
             won = winner is not None and _resolve(source, self.outcomes) == winner
             label = self._card_text(
-                self._slot_label(source), origin + QPointF(12, offset), bold=won
+                self._slot_label(source),
+                origin + QPointF(12, offset),
+                bold=won,
+                center_x=rectangle.center().x(),
             )
             if won:
                 label.setDefaultTextColor(QColor(_winner_green(card.brush().color())))
+        hold_start = self._held_match_start_ms(held_players)
         if note := self._match_note(match, progress):
-            timed = progress is not None and progress.started_at_ms is not None
+            timed = (progress is not None and progress.started_at_ms is not None) or (
+                hold_start is not None
+            )
             self._card_note(note, origin + QPointF(12, 116), timed=timed)
-        self._timer_badge(progress, rectangle)
+        if hold_start is not None:
+            self._timer_badge(MatchProgress(match.identifier, started_at_ms=hold_start), rectangle)
+        else:
+            self._timer_badge(progress, rectangle)
+
+    def _build_card_frame(
+        self,
+        match: PreviewMatch,
+        progress: MatchProgress | None,
+        rectangle: QRectF,
+        held_players: tuple[int, ...],
+    ) -> QGraphicsRectItem:
+        if progress is not None and progress.status == "in_progress":
+            return _MatchCard(rectangle, match.identifier, self._open_results)
+        if held_players and self.tournament is not None:
+
+            def resume_match(_: str) -> None:
+                self._request_resume(held_players)
+
+            card = _MatchCard(rectangle, match.identifier, resume_match)
+            if self.read_only or self.scheduling:
+                card.setCursor(Qt.CursorShape.ArrowCursor)
+            self.held_cards[match.identifier] = card
+            return card
+        return QGraphicsRectItem(rectangle)
+
+    def _held_match_start_ms(self, held_players: tuple[int, ...]) -> int | None:
+        if self.tournament is None or not held_players:
+            return None
+        starts = [
+            value
+            for player in held_players
+            if (value := hold_start_ms(self.tournament, player)) is not None
+        ]
+        return min(starts) if starts else None
 
     def _timer_badge(self, progress: MatchProgress | None, rectangle: QRectF) -> None:
         if progress is None or progress.started_at_ms is None:
@@ -686,16 +762,26 @@ class BracketView(QWidget):
                 rectangle.bottom() - 8 - item.sceneBoundingRect().height(),
             )
 
-    def _table_badge(self, progress: MatchProgress | None, rectangle: QRectF) -> None:
-        if self.tournament is None or progress is None or progress.status != "in_progress":
+    def _table_badge(
+        self, progress: MatchProgress | None, rectangle: QRectF, *, held: bool = False
+    ) -> None:
+        if self.tournament is None:
             return
-        assert progress.table_number is not None
-        text = f"Table {progress.table_number}"
+        if progress is not None and progress.status == "in_progress":
+            assert progress.table_number is not None
+            text = f"Table {progress.table_number}"
+            color = QColor(_winner_green(self.palette().color(QPalette.ColorRole.Base)))
+        elif held:
+            text = "Waiting"
+            color = QColor(_HOLD_YELLOW)
+        else:
+            return
         item = self._text(text, rectangle.topLeft() + QPointF(12, 8), bold=True)
         item.setScale(min(1.0, (CARD_WIDTH - 112) / item.boundingRect().width()))
         item.setX(rectangle.right() - 12 - item.sceneBoundingRect().width())
-        background = self.palette().color(QPalette.ColorRole.Base)
-        item.setDefaultTextColor(QColor(_winner_green(background)))
+        item.setDefaultTextColor(color)
+        if held:
+            self._hold_badge_items.append(item)
 
     def _card_note(self, text: str, position: QPointF, *, timed: bool) -> None:
         width = CARD_WIDTH - 32 - (_TIMER_WIDTH if timed else 0)
@@ -705,28 +791,39 @@ class BracketView(QWidget):
         item.setTextWidth(width)
         item.setScale(min(1.0, 40 / item.boundingRect().height()))
 
-    def _card_text(self, text: str, position: QPointF, *, bold: bool = False) -> QGraphicsTextItem:
+    def _card_text(
+        self,
+        text: str,
+        position: QPointF,
+        *,
+        bold: bool = False,
+        center_x: float | None = None,
+    ) -> QGraphicsTextItem:
         item = self._text(text, position, bold=bold, color_role=QPalette.ColorRole.Text)
         item.setPlainText(
             QFontMetrics(item.font()).elidedText(text, Qt.TextElideMode.ElideRight, CARD_WIDTH - 32)
         )
+        if center_x is not None:
+            item.setPos(center_x - item.boundingRect().width() / 2, position.y())
         return item
 
-    def _is_held_match(self, match: PreviewMatch) -> bool:
+    def _held_match_players(self, match: PreviewMatch) -> tuple[int, ...]:
         if (
             self.tournament is None
             or not self.tournament.on_hold
             or match.identifier in self.outcomes
         ):
-            return False
+            return ()
         players = tuple(_resolve(source, self.outcomes) for source in match.slots)
-        return all(player is not None for player in players) and any(
-            player in self.tournament.on_hold for player in players
+        if any(player is None for player in players):
+            return ()
+        return tuple(
+            player for player in players if player is not None and player in self.tournament.on_hold
         )
 
     def _match_note(self, match: PreviewMatch, progress: MatchProgress | None) -> str:
         if self.tournament is None or progress is None or progress.status == "pending":
-            return "On hold" if self._is_held_match(match) else self._preview_note(match)
+            return "On hold" if self._held_match_players(match) else self._preview_note(match)
         if progress.status == "forfeit":
             return "Forfeit"
         if progress.status == "no_contest":

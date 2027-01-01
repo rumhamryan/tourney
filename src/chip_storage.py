@@ -23,6 +23,8 @@ _MATCH_PLAYERS = 2
 
 
 def _player(value: object) -> ChipPlayer:
+    if isinstance(value, dict):
+        value = {"hold_started_at_ms": None, **value}
     item = _object(
         value,
         {
@@ -33,6 +35,7 @@ def _player(value: object) -> ChipPlayer:
             "withdrawn_round",
             "forfeited_chips",
             "on_hold",
+            "hold_started_at_ms",
         },
     )
     return ChipPlayer(
@@ -43,6 +46,7 @@ def _player(value: object) -> ChipPlayer:
         _optional_integer(item["withdrawn_round"]),
         _integer(item["forfeited_chips"]),
         _boolean(item["on_hold"]),
+        _optional_integer(item["hold_started_at_ms"]),
     )
 
 
@@ -124,14 +128,16 @@ def _upgrade_v2(item: dict[str, object]) -> dict[str, object]:
             value,
             {"name", "starting_chips", "chips", "byes", "withdrawn_round", "forfeited_chips"},
         )
-        player["on_hold"] = False
+        player.update(on_hold=False, hold_started_at_ms=None)
     return item
 
 
 def _upgrade_legacy(item: dict[str, object]) -> dict[str, object]:
     for value in _list(item["players"]):
         player = _object(value, {"name", "starting_chips", "chips", "byes"})
-        player.update(withdrawn_round=None, forfeited_chips=0, on_hold=False)
+        player.update(
+            withdrawn_round=None, forfeited_chips=0, on_hold=False, hold_started_at_ms=None
+        )
     for value in _list(item["rounds"]):
         round_ = _object(value, {"number", "matches", "bye_index"})
         for match_value in _list(round_["matches"]):

@@ -48,6 +48,10 @@ from ui_metrics import (
     PAGE_TITLE_POINT_SIZE,
 )
 
+_HOLD_YELLOW = "#facc15"
+_HOLD_WHITE = "#ffffff"
+_HOLD_BLINK_MS = 800
+
 
 def _label(text: str, *, bold: bool = False) -> QLabel:
     label = QLabel(text)
@@ -154,6 +158,13 @@ class _MatchCard(QPushButton):
     ) -> None:
         super().__init__(parent)
         _keyboard_button(self)
+        self.held_players = self._held_players(state, match, historical=historical)
+        starts = [
+            value
+            for index in self.held_players
+            if (value := state.players[index].hold_started_at_ms) is not None
+        ]
+        self._hold_started_at_ms: int | None = min(starts) if starts else None
         style = (
             "QPushButton { background: palette(base); border: 2px solid white; padding: 12px; }"
             "QPushButton:focus { border: 2px solid palette(highlight); }"
@@ -164,34 +175,63 @@ class _MatchCard(QPushButton):
         self.setStyleSheet(style)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 10)
-        header = QHBoxLayout()
-        header.addWidget(_label(match.identifier, bold=True))
-        header.addStretch()
-        badge = _label(self._badge_text(match), bold=True)
-        green = _winner_green(self.palette().base().color())
-        if match.table_number is not None:
-            badge.setStyleSheet(f"color: {green};")
-        header.addWidget(badge)
-        layout.addLayout(header)
-        self.player_labels = []
-        for index in match.players:
-            winner = index == match.winner_index
-            label = _ElidedLabel(state.players[index].name, bold=winner)
-            if winner:
-                label.setStyleSheet(f"color: {green};")
-            self.player_labels.append(label)
-            layout.addWidget(label)
+        layout.addLayout(self._build_header(match))
+        self.player_labels = self._build_players(state, match, layout)
         status = self._match_status(state, match, historical=historical)
+        self.status_label: _ElidedLabel | None = None
         self._build_footer(match, layout, "" if historical else status)
-        self.setEnabled(match.table_number is not None)
+        clickable = match.table_number is not None or bool(self.held_players)
+        self.setEnabled(clickable)
         self.setCursor(
-            Qt.CursorShape.PointingHandCursor if self.isEnabled() else Qt.CursorShape.ArrowCursor
+            Qt.CursorShape.PointingHandCursor if clickable else Qt.CursorShape.ArrowCursor
         )
         self.setAccessibleName(
-            f"{match.identifier}, {badge.text()}, "
+            f"{match.identifier}, {self._badge_text_value}, "
             + " versus ".join(label.full_text for label in self.player_labels)
             + f", {status}"
         )
+
+    @staticmethod
+    def _held_players(
+        state: ChipTournament, match: ChipMatch, *, historical: bool
+    ) -> tuple[int, ...]:
+        if (
+            historical
+            or match.table_number is not None
+            or match.winner_index is not None
+            or match.disposition == "cancelled"
+        ):
+            return ()
+        return tuple(index for index in match.players if state.players[index].on_hold)
+
+    def _build_header(self, match: ChipMatch) -> QHBoxLayout:
+        header = QHBoxLayout()
+        header.addWidget(_label(match.identifier, bold=True))
+        header.addStretch()
+        self._badge_text_value = self._badge_text(match)
+        self.badge_label = _label(self._badge_text_value, bold=True)
+        green = _winner_green(self.palette().base().color())
+        if match.table_number is not None:
+            self.badge_label.setStyleSheet(f"color: {green};")
+        elif self.held_players:
+            self.badge_label.setStyleSheet(f"color: {_HOLD_YELLOW};")
+        header.addWidget(self.badge_label)
+        return header
+
+    def _build_players(
+        self, state: ChipTournament, match: ChipMatch, layout: QVBoxLayout
+    ) -> list[_ElidedLabel]:
+        green = _winner_green(self.palette().base().color())
+        labels: list[_ElidedLabel] = []
+        for index in match.players:
+            winner = index == match.winner_index
+            label = _ElidedLabel(state.players[index].name, bold=winner)
+            label.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
+            if winner:
+                label.setStyleSheet(f"color: {green};")
+            labels.append(label)
+            layout.addWidget(label)
+        return labels
 
     @staticmethod
     def _badge_text(match: ChipMatch) -> str:
@@ -206,7 +246,8 @@ class _MatchCard(QPushButton):
     def _build_footer(self, match: ChipMatch, layout: QVBoxLayout, status: str) -> None:
         footer = QHBoxLayout()
         if status:
-            footer.addWidget(_ElidedLabel(status), 1)
+            self.status_label = _ElidedLabel(status)
+            footer.addWidget(self.status_label, 1)
         else:
             footer.addStretch()
         self.timer_label = _label("")
@@ -215,8 +256,16 @@ class _MatchCard(QPushButton):
         self._match = match
         self._refresh_timer()
 
+    def set_hold_highlight(self, *, yellow: bool) -> None:
+        if self.held_players:
+            color = _HOLD_YELLOW if yellow else _HOLD_WHITE
+            self.badge_label.setStyleSheet(f"color: {color};")
+
     def _refresh_timer(self) -> None:
         match = self._match
+        if self._hold_started_at_ms is not None:
+            self.timer_label.setText(_timer_text(self._hold_started_at_ms, None))
+            return
         self.timer_label.setText(
             _timer_text(match.started_at_ms, match.finished_at_ms)
             if match.started_at_ms is not None
@@ -245,6 +294,7 @@ class ChipView(QWidget):
     result_requested = Signal(str, int)
     undo_requested = Signal()
     players_requested = Signal()
+    resume_requested = Signal(object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -252,6 +302,9 @@ class ChipView(QWidget):
         self.read_only = False
         self.busy = False
         self.match_cards: dict[str, _MatchCard] = {}
+        self._hold_yellow = True
+        self._hold_blink = QTimer(self)
+        self._hold_blink.timeout.connect(self._toggle_hold_color)
         self._scale = 1.0
         self._columns = 1
         self.title_label = _label("Chip Tournament", bold=True)
@@ -474,15 +527,49 @@ class ChipView(QWidget):
                 continue
             card = _MatchCard(state, match, self._match_content, historical=not current)
             if current:
-                card.setEnabled(
-                    match.table_number is not None and not self.read_only and not self.busy
-                )
-                card.clicked.connect(
-                    lambda checked=False, identifier=match.identifier: self._open_result(identifier)
-                )
+                self._connect_card(card, match)
             self.match_cards[match.identifier] = card
+        self._sync_hold_blink()
         self._apply_scale(self._scale)
         self.match_scroll.verticalScrollBar().setValue(position)
+
+    def _connect_card(self, card: _MatchCard, match: ChipMatch) -> None:
+        editable = not self.read_only and not self.busy
+        if card.held_players:
+            card.setEnabled(editable)
+            card.setCursor(
+                Qt.CursorShape.PointingHandCursor if editable else Qt.CursorShape.ArrowCursor
+            )
+            card.clicked.connect(
+                lambda checked=False, players=card.held_players: self._request_resume(players)
+            )
+            return
+        card.setEnabled(match.table_number is not None and editable)
+        card.clicked.connect(
+            lambda checked=False, identifier=match.identifier: self._open_result(identifier)
+        )
+
+    def _request_resume(self, players: tuple[int, ...]) -> None:
+        if self.tournament is None or self.read_only or self.busy or not players:
+            return
+        self.resume_requested.emit(players)
+
+    def _sync_hold_blink(self) -> None:
+        if any(card.held_players for card in self.match_cards.values()):
+            self._hold_yellow = True
+            self._apply_hold_color()
+            if not self._hold_blink.isActive():
+                self._hold_blink.start(_HOLD_BLINK_MS)
+        else:
+            self._hold_blink.stop()
+
+    def _toggle_hold_color(self) -> None:
+        self._hold_yellow = not self._hold_yellow
+        self._apply_hold_color()
+
+    def _apply_hold_color(self) -> None:
+        for card in self.match_cards.values():
+            card.set_hold_highlight(yellow=self._hold_yellow)
 
     def _reflow(self) -> None:
         if not hasattr(self, "match_scroll"):

@@ -125,14 +125,14 @@ def dumps_tournament(state: TournamentState) -> str:
 
 def _upgrade_legacy(value: dict[str, Any], version: int) -> dict[str, Any]:
     if version == 1:
-        if "withdrawn" in value or "on_hold" in value:
+        if "withdrawn" in value or "on_hold" in value or "hold_started_at_ms" in value:
             raise ValueError("Unsupported version 1 field.")
-        return {**value, "withdrawn": [], "on_hold": []}
+        return {**value, "withdrawn": [], "on_hold": [], "hold_started_at_ms": []}
     if version == _V2_SCHEMA_VERSION:
-        if "on_hold" in value:
+        if "on_hold" in value or "hold_started_at_ms" in value:
             raise ValueError("Unsupported version 2 hold field.")
-        return {**value, "on_hold": []}
-    return value
+        return {**value, "on_hold": [], "hold_started_at_ms": []}
+    return {"hold_started_at_ms": [], **value}
 
 
 def loads_tournament(contents: str) -> TournamentState:
@@ -166,6 +166,7 @@ def loads_tournament(contents: str) -> TournamentState:
             "draw_locked",
             "withdrawn",
             "on_hold",
+            "hold_started_at_ms",
         },
     )
     state = TournamentState(
@@ -177,6 +178,7 @@ def loads_tournament(contents: str) -> TournamentState:
         _boolean(item["draw_locked"]),
         tuple(_integer(index) for index in _list(item["withdrawn"])),
         tuple(_integer(index) for index in _list(item["on_hold"])),
+        tuple(_optional_integer(ts) for ts in _list(item["hold_started_at_ms"])),
     )
     validate_tournament(state)
     return state

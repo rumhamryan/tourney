@@ -159,10 +159,11 @@ select their name, and click **Put on Hold**.
   next ready match can start right away.
 
 Held players appear as **On hold** in the roster, on match cards, on the chip
-leaderboard, and in the tournament status banner. When they return, open
-**Players…**, select their name, and click **Resume** to return them to table
-scheduling immediately. Hold and resume actions save automatically and can be
-reversed with **Undo Last Action** (`Ctrl+Z`).
+leaderboard, and in the tournament status banner. When they return, click their
+held match card directly (if both players in the match are on hold, clicking the
+card resumes both at once) or open **Players…**, select their name, and click
+**Resume**. Hold and resume actions save automatically and can be reversed with
+**Undo Last Action** (`Ctrl+Z`).
 
 ## Withdraw a player
 

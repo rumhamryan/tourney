@@ -116,6 +116,7 @@ def test_version_one_document_loads_with_result_history() -> None:
         snapshot["schema_version"] = 1
         del snapshot["withdrawn"]
         del snapshot["on_hold"]
+        del snapshot["hold_started_at_ms"]
     for record in payload["history"]:
         del record["action"]
     assert loads_document(json.dumps(payload)) == document
@@ -134,6 +135,7 @@ def test_version_two_document_loads_and_rejects_hold_action() -> None:
     for snapshot in [payload["current"], *(r["before"] for r in payload["history"])]:
         snapshot["schema_version"] = 2
         del snapshot["on_hold"]
+        del snapshot["hold_started_at_ms"]
     assert loads_document(json.dumps(payload)) == document
     payload["history"][0]["action"] = "hold"
     with pytest.raises(ValueError, match="Unknown history action"):

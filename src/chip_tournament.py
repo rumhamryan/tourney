@@ -29,6 +29,8 @@ class ChipPlayer:
     withdrawn_round: int | None = None
     forfeited_chips: int = 0
     on_hold: bool = False
+    # Timing metadata does not affect replayed results or scheduling identity.
+    hold_started_at_ms: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -93,6 +95,12 @@ def _validate_hold(player: ChipPlayer) -> None:
         raise ValueError("Player hold flag must be true or false.")
     if player.on_hold and player.chips == 0:
         raise ValueError("Eliminated or withdrawn players cannot be on hold.")
+    if player.hold_started_at_ms is not None and (
+        type(player.hold_started_at_ms) is not int or player.hold_started_at_ms < 0
+    ):
+        raise ValueError("Hold timestamps must be nonnegative whole milliseconds.")
+    if not player.on_hold and player.hold_started_at_ms is not None:
+        raise ValueError("Only players on hold can have a hold timestamp.")
 
 
 def _validate_withdrawal(player: ChipPlayer, rounds: int) -> None:
@@ -410,7 +418,9 @@ def _prune_holds(state: ChipTournament) -> ChipTournament:
     if not any(player.on_hold and (finished or player.chips == 0) for player in state.players):
         return state
     players = tuple(
-        replace(player, on_hold=False) if finished or player.chips == 0 else player
+        replace(player, on_hold=False, hold_started_at_ms=None)
+        if finished or player.chips == 0
+        else player
         for player in state.players
     )
     return replace(state, players=players)
@@ -424,7 +434,9 @@ def _hold_state(state: ChipTournament, player_index: int) -> ChipTournament:
     if state.players[player_index].on_hold:
         raise ValueError("This player is already on hold.")
     players = list(state.players)
-    players[player_index] = replace(players[player_index], on_hold=True)
+    players[player_index] = replace(
+        players[player_index], on_hold=True, hold_started_at_ms=time_ns() // 1_000_000
+    )
     round_ = state.rounds[-1]
     matches = tuple(
         replace(match, table_number=None, started_at_ms=None)
@@ -458,7 +470,7 @@ def _resume_state(state: ChipTournament, player_index: int) -> ChipTournament:
     ):
         raise ValueError("Choose a participant who is currently on hold.")
     players = list(state.players)
-    players[player_index] = replace(players[player_index], on_hold=False)
+    players[player_index] = replace(players[player_index], on_hold=False, hold_started_at_ms=None)
     updated = replace(state, players=tuple(players))
     validate_tournament(updated)
     return updated
@@ -491,6 +503,7 @@ def _withdrawal_state(state: ChipTournament, player_index: int) -> ChipTournamen
         withdrawn_round=len(state.rounds),
         forfeited_chips=player.chips,
         on_hold=False,
+        hold_started_at_ms=None,
     )
     matches = tuple(_withdraw_match(match, player_index) for match in state.rounds[-1].matches)
     updated = replace(

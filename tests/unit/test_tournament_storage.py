@@ -60,6 +60,7 @@ def test_version_one_bracket_defaults_to_no_withdrawals(state: TournamentState) 
     payload["schema_version"] = 1
     del payload["withdrawn"]
     del payload["on_hold"]
+    del payload["hold_started_at_ms"]
     assert loads_tournament(json.dumps(payload)) == state
 
 
@@ -71,6 +72,7 @@ def test_version_two_bracket_defaults_to_no_holds_and_rejects_v3_field(
     with pytest.raises(ValueError, match="version 2"):
         loads_tournament(json.dumps(payload))
     del payload["on_hold"]
+    del payload["hold_started_at_ms"]
     assert loads_tournament(json.dumps(payload)) == state
 
 
@@ -78,7 +80,9 @@ def test_held_bracket_snapshot_round_trips(state: TournamentState) -> None:
     from tournament_state import hold_player
 
     updated = hold_player(state, 2)
-    assert loads_tournament(dumps_tournament(updated)) == updated
+    restored = loads_tournament(dumps_tournament(updated))
+    assert restored == updated
+    assert restored.hold_started_at_ms == updated.hold_started_at_ms
 
 
 def test_withdrawn_bracket_snapshot_round_trips(state: TournamentState) -> None:

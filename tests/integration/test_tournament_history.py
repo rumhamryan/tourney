@@ -944,3 +944,129 @@ def test_hold_schedule_failure_preserves_tournament(window: MainMenu, tmp_path: 
     assert window.document == original
     assert path.read_bytes() == contents
     assert window.bracket_view.players_button.isEnabled()
+
+
+def _first_active_match_players(window: MainMenu, format_: str) -> tuple[str, tuple[int, int]]:
+    if format_ == "Chip Tournament":
+        assert window.chip_tournament is not None
+        match = window.chip_tournament.rounds[0].matches[0]
+        return match.identifier, match.players
+    from tournament_state import match_players
+
+    assert window.tournament is not None
+    active = next(item for item in window.tournament.progress if item.status == "in_progress")
+    first, second = match_players(window.tournament, active.match_id)
+    assert first is not None and second is not None
+    return active.match_id, (first, second)
+
+
+_HOLD_BLINK_MS = 800
+
+
+def _assert_chip_card_resume(window: MainMenu, match_id: str, targets: tuple[int, ...]) -> None:
+    card = window.chip_view.match_cards[match_id]
+    assert card.toolTip() == ""
+    assert card.status_label is not None
+    assert card.status_label.styleSheet() == ""
+    assert "#facc15" in card.badge_label.styleSheet()
+    assert card.badge_label.text() == "Waiting"
+    assert ":" in card.timer_label.text()
+    for other_id, other in window.chip_view.match_cards.items():
+        if (
+            other_id != match_id
+            and not other.held_players
+            and other.badge_label.text() == "Waiting"
+        ):
+            assert other.badge_label.styleSheet() == ""
+    assert all(label.alignment() & Qt.AlignmentFlag.AlignHCenter for label in card.player_labels)
+    assert window.chip_view._hold_blink.isActive()
+    assert window.chip_view._hold_blink.interval() == _HOLD_BLINK_MS
+    window.chip_view._toggle_hold_color()
+    assert "#ffffff" in card.badge_label.styleSheet()
+    held_doc = window.document
+    with patch("main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.No):
+        card.click()
+    assert window.document == held_doc
+    with patch(
+        "main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.Yes
+    ) as confirm:
+        card.click()
+    wait(window)
+    assert confirm.call_args.kwargs["confirm_label"] == "Resume"
+    assert not window.chip_view._hold_blink.isActive()
+    assert window.chip_tournament is not None
+    assert all(not window.chip_tournament.players[p].on_hold for p in targets)
+    assert window.chip_tournament.rounds[0].matches[0].table_number is not None
+
+
+def _assert_bracket_card_resume(window: MainMenu, match_id: str) -> None:
+    card = window.bracket_view.held_cards[match_id]
+    assert card.toolTip() == ""
+    assert window.bracket_view._hold_blink.isActive()
+    assert window.bracket_view._hold_blink.interval() == _HOLD_BLINK_MS
+    badge = window.bracket_view._hold_badge_items[0]
+    assert badge.toPlainText() == "Waiting"
+    assert badge.defaultTextColor().name() == "#facc15"
+    assert any(":" in item.toPlainText() for item, _, _ in window.bracket_view._timer_items)
+    window.bracket_view._toggle_hold_color()
+    assert badge.defaultTextColor().name() == "#ffffff"
+    held_doc = window.document
+    with patch("main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.No):
+        card.trigger()
+    assert window.document == held_doc
+    with patch(
+        "main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.Yes
+    ) as confirm:
+        card.trigger()
+    wait(window)
+    assert confirm.call_args.kwargs["confirm_label"] == "Resume"
+    assert not window.bracket_view._hold_blink.isActive()
+    assert match_id not in window.bracket_view.held_cards
+    assert window.tournament is not None
+    assert not window.tournament.on_hold
+    assert any(
+        item.match_id == match_id and item.status == "in_progress"
+        for item in window.tournament.progress
+    )
+
+
+@pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination", "Chip Tournament"])
+@pytest.mark.parametrize("hold_both", [False, True])
+def test_held_match_card_pulses_tooltip_and_resumes_on_click(
+    window: MainMenu, tmp_path: Path, format_: str, hold_both: bool
+) -> None:
+    path = tmp_path / "card-resume.json"
+    with (
+        patch("main_menu.QFileDialog.getSaveFileName", return_value=(str(path), "")),
+        patch("main_menu.shuffle_names", side_effect=lambda names: names),
+    ):
+        if format_ == "Chip Tournament":
+            window.player_entry.restore_chip_setup(["A", "B", "C", "D"], [3] * 4, 2)
+        window._show_preview(format_, ["A", "B", "C", "D"], 2)
+    wait(window)
+    match_id, pair = _first_active_match_players(window, format_)
+    targets = pair if hold_both else (pair[0],)
+    for player in targets:
+        window._set_player_hold(player, on_hold=True)
+        wait(window)
+    if format_ == "Chip Tournament":
+        _assert_chip_card_resume(window, match_id, targets)
+    else:
+        _assert_bracket_card_resume(window, match_id)
+    assert load_document(path) == window.document
+
+
+def test_bracket_match_card_player_names_are_centered(window: MainMenu, tmp_path: Path) -> None:
+    from PySide6.QtWidgets import QGraphicsTextItem
+
+    start(window, tmp_path / "centered.json")
+    rect = window.bracket_view.match_rects["W1"]
+    labels = [
+        item
+        for item in window.bracket_view.scene.items()
+        if isinstance(item, QGraphicsTextItem) and item.toPlainText() in {"A", "B"}
+    ]
+    assert {label.toPlainText() for label in labels} == {"A", "B"}
+    for label in labels:
+        center = label.pos().x() + label.boundingRect().width() / 2
+        assert center == pytest.approx(rect.center().x(), abs=1.0)

@@ -75,6 +75,8 @@ class TournamentState:
     draw_locked: bool = False
     withdrawn: tuple[int, ...] = ()
     on_hold: tuple[int, ...] = ()
+    # Timing metadata does not affect replayed results or scheduling identity.
+    hold_started_at_ms: tuple[int | None, ...] = field(default=(), compare=False)
 
 
 def _valid_number(value: int | None, maximum: int) -> bool:
@@ -251,6 +253,21 @@ def _validate_holds(state: TournamentState) -> None:
         raise ValueError("Invalid held participant indices.")
     if state.on_hold and any(index not in eligible_players(state) for index in state.on_hold):
         raise ValueError("Only eligible participants can be on hold.")
+    if state.hold_started_at_ms and (
+        len(state.hold_started_at_ms) != len(state.on_hold)
+        or any(
+            value is not None and (type(value) is not int or value < 0)
+            for value in state.hold_started_at_ms
+        )
+    ):
+        raise ValueError("Hold timestamps must match held participants.")
+
+
+def hold_start_ms(state: TournamentState, player_index: int) -> int | None:
+    """Return the hold start timestamp in ms for one held participant, if recorded."""
+    if player_index not in state.on_hold or len(state.hold_started_at_ms) != len(state.on_hold):
+        return None
+    return state.hold_started_at_ms[state.on_hold.index(player_index)]
 
 
 def match_players(state: TournamentState, match_id: str) -> tuple[int | None, int | None]:
@@ -382,11 +399,27 @@ def _settle_withdrawals(state: TournamentState) -> TournamentState:
     return replace(state, progress=tuple(progress.values()))
 
 
+def _aligned_hold_starts(state: TournamentState) -> tuple[int | None, ...]:
+    if len(state.hold_started_at_ms) == len(state.on_hold):
+        return state.hold_started_at_ms
+    return (None,) * len(state.on_hold)
+
+
 def _prune_hold(state: TournamentState) -> TournamentState:
     if not state.on_hold:
         return state
     eligible = set(eligible_players(state))
-    return replace(state, on_hold=tuple(index for index in state.on_hold if index in eligible))
+    starts = _aligned_hold_starts(state)
+    kept = [
+        (index, start)
+        for index, start in zip(state.on_hold, starts, strict=True)
+        if index in eligible
+    ]
+    return replace(
+        state,
+        on_hold=tuple(index for index, _ in kept),
+        hold_started_at_ms=tuple(start for _, start in kept) if state.hold_started_at_ms else (),
+    )
 
 
 def hold_player(state: TournamentState, player_index: int) -> TournamentState:
@@ -404,7 +437,11 @@ def hold_player(state: TournamentState, player_index: int) -> TournamentState:
         )
     )
     updated = replace(
-        state, on_hold=(*state.on_hold, player_index), progress=progress, draw_locked=True
+        state,
+        on_hold=(*state.on_hold, player_index),
+        hold_started_at_ms=(*_aligned_hold_starts(state), time_ns() // 1_000_000),
+        progress=progress,
+        draw_locked=True,
     )
     validate_tournament(updated)
     return updated
@@ -415,8 +452,16 @@ def resume_player(state: TournamentState, player_index: int) -> TournamentState:
     validate_tournament(state)
     if type(player_index) is not int or player_index not in state.on_hold:
         raise ValueError("Choose a participant who is currently on hold.")
+    starts = _aligned_hold_starts(state)
+    kept = [
+        (index, start)
+        for index, start in zip(state.on_hold, starts, strict=True)
+        if index != player_index
+    ]
     updated = replace(
-        state, on_hold=tuple(index for index in state.on_hold if index != player_index)
+        state,
+        on_hold=tuple(index for index, _ in kept),
+        hold_started_at_ms=tuple(start for _, start in kept) if kept else (),
     )
     validate_tournament(updated)
     return updated
