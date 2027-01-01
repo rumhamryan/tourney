@@ -141,9 +141,9 @@ class _PlayersDialog(QDialog):
         close = QPushButton("Close")
         close.clicked.connect(self.reject)
         self.withdraw_button = QPushButton("Withdraw…")
-        self.withdraw_button.setEnabled(False)
         self.withdraw_button.clicked.connect(self._choose)
         self.roster.itemSelectionChanged.connect(self._selection_changed)
+        self._selection_changed()
         buttons.addStretch()
         buttons.addWidget(close)
         buttons.addWidget(self.withdraw_button)
@@ -165,13 +165,19 @@ class _PlayersDialog(QDialog):
             item = QTreeWidgetItem([label, _participant_status(state, index)])
             item.setData(0, Qt.ItemDataRole.UserRole, index)
             item.setData(1, Qt.ItemDataRole.UserRole, index in eligible)
-            item.setToolTip(0, label)
-            item.setToolTip(1, item.text(1))
             self.roster.addTopLevelItem(item)
 
     def _selection_changed(self) -> None:
         item = self.roster.currentItem()
-        self.withdraw_button.setEnabled(bool(item and item.data(1, Qt.ItemDataRole.UserRole)))
+        eligible = bool(item and item.data(1, Qt.ItemDataRole.UserRole))
+        self.withdraw_button.setEnabled(eligible)
+        if item is None:
+            tooltip = "Select an active player to withdraw them from the tournament."
+        elif not eligible:
+            tooltip = "Only active players can be withdrawn."
+        else:
+            tooltip = "Remove the selected player from the tournament (prompts to confirm)."
+        self.withdraw_button.setToolTip(tooltip)
 
     def _choose(self) -> None:
         item = self.roster.currentItem()
@@ -669,12 +675,27 @@ class MainMenu(QDialog):
     def _update_file_controls(self) -> None:
         busy = self._pending_document is not None or self._saving
         editable = self.document is not None
+        has_history = bool(self.document and self.document.history)
+        undo_tooltip = (
+            "Unavailable while viewing a read-only legacy tournament file."
+            if not editable
+            else "Reverse the most recent match result or player withdrawal."
+            if has_history
+            else "No recorded actions to undo yet."
+        )
+        players_tooltip = (
+            "View all players and withdraw an active participant."
+            if editable
+            else "Unavailable while viewing a read-only legacy tournament file."
+        )
         for view in (self.bracket_view, self.chip_view):
             view.read_only = not editable
             view.save_action.setEnabled(editable and not busy)
-            view.undo_button.setEnabled(bool(self.document and self.document.history) and not busy)
+            view.undo_button.setEnabled(has_history and not busy)
+            view.undo_button.setToolTip(undo_tooltip)
             view.back_button.setEnabled(not busy)
             view.players_button.setEnabled(editable and not busy)
+            view.players_button.setToolTip(players_tooltip)
             text = (
                 f"Tournament file: {self.tournament_path}"
                 if editable

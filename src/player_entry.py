@@ -203,8 +203,7 @@ class PlayerEntry(QWidget):
         self.add_button = QPushButton("&Add")
         self.import_button = QPushButton("&Import Players…")
         self.import_button.setToolTip(
-            "Replace the roster from a TXT or CSV file: name or name,chips. "
-            "Missing chips default to 4."
+            "Replace the roster from a TXT or CSV file with one player name per line."
         )
         self.remove_button = QPushButton("&Remove Selected")
         self.back_button = QPushButton("&Back to Menu")
@@ -428,6 +427,13 @@ class PlayerEntry(QWidget):
         source.removeWidget(self.add_button)
         destination.addWidget(self.add_button)
         self.add_button.setText("&Add Player" if chip_mode else "&Add")
+        self.import_button.setToolTip(
+            "Replace the roster from a TXT or CSV file: name or name,chips. "
+            "Missing chips default to 4."
+            if chip_mode
+            else "Replace the roster from a TXT or CSV file with one player name per line."
+        )
+        self._update_add_button()
         self._update_start_button()
 
     def restore_setup(self, tournament_format: str, names: Sequence[str], table_count: int) -> None:
@@ -479,7 +485,7 @@ class PlayerEntry(QWidget):
         chips = item.data(Qt.ItemDataRole.UserRole)
         self.chip_count_input.setText("" if chips is None else str(chips))
         self.add_button.setText("&Update Player")
-        self.add_button.setEnabled(True)
+        self._update_add_button()
         self.chip_count_input.setFocus()
 
     def player_names(self) -> list[str]:
@@ -558,7 +564,7 @@ class PlayerEntry(QWidget):
                 "Select each player without chips and enter their chip count."
             )
         else:
-            self.start_button.setToolTip("Confirm tournament setup.")
+            self.start_button.setToolTip("")
         if self.feedback_label.text().startswith("Setup confirmed:"):
             self.feedback_label.clear()
 
@@ -604,8 +610,8 @@ class PlayerEntry(QWidget):
             self.player_list.addItem(item)
         item.setText(name)
         item.setData(Qt.ItemDataRole.UserRole, chips)
-        item.setToolTip(name if chips is None else f"{name} · {chips} chips")
-        item.setData(Qt.ItemDataRole.AccessibleTextRole, item.toolTip())
+        accessible = name if chips is None else f"{name} · {chips} chips"
+        item.setData(Qt.ItemDataRole.AccessibleTextRole, accessible)
         return item
 
     @Slot()
@@ -620,13 +626,28 @@ class PlayerEntry(QWidget):
         self.feedback_label.clear()
         self._update_controls()
 
+    def _update_add_button(self) -> None:
+        editing = self._editing_item is not None
+        at_limit = self.player_list.count() >= _MAX_PLAYERS
+        self.add_button.setEnabled(not at_limit or editing)
+        if editing:
+            self.add_button.setToolTip("Save changes to the selected player.")
+        elif at_limit:
+            self.add_button.setToolTip("32-player limit reached. Remove a player to add another.")
+        else:
+            self.add_button.setToolTip("")
+
     @Slot()
     def _update_controls(self) -> None:
         count = self.player_list.count()
         self._size_player_rows()
         self.count_label.setText(f"Players: {count} / {_MAX_PLAYERS}")
-        self.add_button.setEnabled(count < _MAX_PLAYERS or self._editing_item is not None)
-        self.remove_button.setEnabled(bool(self.player_list.selectedItems()))
+        self._update_add_button()
+        has_selection = bool(self.player_list.selectedItems())
+        self.remove_button.setEnabled(has_selection)
+        self.remove_button.setToolTip(
+            "" if has_selection else "Select a player in the list to remove them."
+        )
         self._update_start_button()
         if count == _MAX_PLAYERS:
             self.feedback_label.setText("32-player limit reached. Remove a player to add another.")

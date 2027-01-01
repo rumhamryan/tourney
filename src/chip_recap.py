@@ -119,7 +119,6 @@ def _history_item(
     item.setData(1, Qt.ItemDataRole.UserRole, (names, winner))
     description = players if winner is None else f"{players}, winner: {names[winner]}"
     item.setData(1, Qt.ItemDataRole.AccessibleTextRole, description)
-    item.setToolTip(1, description)
     return item
 
 
@@ -191,7 +190,7 @@ class ChipRecapView(QScrollArea):
         self.verticalScrollBar().setValue(0)
 
     @staticmethod
-    def _table(headers: list[str], layout: QVBoxLayout, rows: int) -> QTreeWidget:
+    def _table(headers: list[str], layout: QVBoxLayout) -> QTreeWidget:
         table = QTreeWidget()
         table.setHeaderLabels(headers)
         table.setRootIsDecorated(False)
@@ -202,26 +201,25 @@ class ChipRecapView(QScrollArea):
         stretch_column = 1 if headers[0] == "Match" else 0
         table.header().setSectionResizeMode(stretch_column, QHeaderView.ResizeMode.Stretch)
         table.setMinimumHeight(60)
-        table.setToolTip(f"{rows} results")
         layout.addWidget(table, 1)
         return table
 
     @staticmethod
-    def _player_table(layout: QVBoxLayout, rows: int) -> QTreeWidget:
+    def _player_table(layout: QVBoxLayout) -> QTreeWidget:
         layout.addWidget(_text("Player records", heading=True))
         return ChipRecapView._table(
-            ["Player", "Played", "Wins", "Losses", "Win %", "Best streak"], layout, rows
+            ["Player", "Played", "Wins", "Losses", "Win %", "Best streak"], layout
         )
 
     @staticmethod
-    def _history_table(layout: QVBoxLayout, rows: int) -> QTreeWidget:
+    def _history_table(layout: QVBoxLayout) -> QTreeWidget:
         layout.addWidget(_text("Full match history", heading=True))
-        table = ChipRecapView._table(["Match", "Players", "Duration"], layout, rows)
+        table = ChipRecapView._table(["Match", "Players", "Duration"], layout)
         table.setItemDelegateForColumn(1, _PlayersDelegate(table))
         return table
 
     def _players(self, state: ChipTournament, recap: ChipRecap, layout: QVBoxLayout) -> None:
-        table = self._player_table(layout, len(state.players))
+        table = self._player_table(layout)
         for index, player in enumerate(state.players):
             wins, losses = recap.wins[index], recap.losses[index]
             played = wins + losses
@@ -246,7 +244,7 @@ class ChipRecapView(QScrollArea):
 
     def _matches(self, state: ChipTournament, layout: QVBoxLayout) -> None:
         matches = [match for round_ in state.rounds for match in round_.matches]
-        table = self._history_table(layout, len(matches))
+        table = self._history_table(layout)
         for match in matches:
             participants = [(index, state.players[index].name) for index in match.players]
             table.addTopLevelItem(

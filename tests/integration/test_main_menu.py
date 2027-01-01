@@ -24,7 +24,7 @@ from chip_storage import save_tournament as save_chip_tournament
 from chip_tournament import record_result as record_chip_result
 from chip_tournament import withdraw_player as withdraw_chip_player
 from chip_view import _ResultDialog as _ChipResultDialog
-from main_menu import MainMenu, main
+from main_menu import MainMenu, _PlayersDialog, main
 from player_entry import PlayerEntry
 from tournament_file import TournamentDocument, read_tournament_file
 from tournament_state import MatchProgress, TableLabel, TournamentState, match_players
@@ -167,7 +167,7 @@ def test_chip_round_barrier_removes_cards_and_refills_free_tables(
     eliminated = view.leaderboard.topLevelItem(5)
     assert eliminated is not None
     assert eliminated.data(0, Qt.ItemDataRole.UserRole) == 1
-    assert "Eliminated" in eliminated.toolTip(0)
+    assert eliminated.toolTip(0) == ""
     assert eliminated.text(0) == "Player 2 · Eliminated"
     _choose_chip_winner(menu, "R1M2")
     assert set(view.match_cards) == {"R1M3"}
@@ -395,7 +395,8 @@ def test_chip_long_names_keep_full_identity(menu: MainMenu, chip_entry: PlayerEn
         chip_entry.start_button.click()
     QApplication.processEvents()
     card = menu.chip_view.match_cards["R1M1"]
-    assert [label.toolTip() for label in card.player_labels] == names
+    assert [label.full_text for label in card.player_labels] == names
+    assert all(label.toolTip() == "" for label in card.player_labels)
     assert all(len(label.text()) < len(name) for label in card.player_labels)
     seen: list[str] = []
 
@@ -1799,7 +1800,7 @@ def test_bracket_byes_omit_automatic_advance_note(menu: MainMenu, format_: str) 
         item for item in menu.bracket_view.scene.items() if isinstance(item, QGraphicsTextItem)
     ]
     assert all("Bye: automatic advance" not in item.toPlainText() for item in texts)
-    assert all("Bye: automatic advance" not in item.toolTip() for item in texts)
+    assert all(item.toolTip() == "" for item in texts)
 
 
 def test_double_preview_shows_both_sides_and_conditional_reset(
@@ -1818,7 +1819,9 @@ def test_double_preview_shows_both_sides_and_conditional_reset(
         if isinstance(item, QGraphicsTextItem)
     ]
 
-    assert [label.toolTip() for label in menu.bracket_view.graphics.heading.round_labels] == [
+    assert [
+        label.accessibleName() for label in menu.bracket_view.graphics.heading.round_labels
+    ] == [
         "Round 1",
         "Round 2",
         "Round 3",
@@ -1826,6 +1829,7 @@ def test_double_preview_shows_both_sides_and_conditional_reset(
         "Final 1",
         "Final 2",
     ]
+    assert all(label.toolTip() == "" for label in menu.bracket_view.graphics.heading.round_labels)
     assert any(identifier.startswith("L") for identifier in menu.bracket_view.match_rects)
     assert "F1" in texts
     assert "GF" not in texts
@@ -1962,7 +1966,7 @@ def test_pinned_column_titles_ignore_vertical_scroll(
     for position in [0, scrollbar.maximum() // 2, scrollbar.maximum(), 0]:
         scrollbar.setValue(position)
         QApplication.processEvents()
-        assert [label.toolTip() for label in heading.round_labels] == expected
+        assert [label.accessibleName() for label in heading.round_labels] == expected
         assert [
             (label.text(), label.geometry()) for label in heading.round_labels if label.isVisible()
         ] == original
@@ -2000,7 +2004,9 @@ def test_final_headings_stay_over_each_final_at_every_zoom(menu: MainMenu, perce
         view.graphics.centerOn(view.match_rects[identifier].center())
         QApplication.processEvents()
         titles = [
-            label for label in view.graphics.heading.round_labels if label.toolTip() == heading
+            label
+            for label in view.graphics.heading.round_labels
+            if label.accessibleName() == heading
         ]
         assert len(titles) == 1
         title = titles[0]
@@ -2047,7 +2053,9 @@ def test_round_headings_slide_with_columns_during_zoom_and_scroll(menu: MainMenu
         view.graphics.centerOn(view.match_rects["W1"].center())
         QApplication.processEvents()
         label = next(
-            label for label in view.graphics.heading.round_labels if label.toolTip() == "Round 2"
+            label
+            for label in view.graphics.heading.round_labels
+            if label.accessibleName() == "Round 2"
         )
         assert label.isVisible()
         column_x = view.graphics.mapFromScene(view.match_rects["W17"].center()).x()
@@ -2301,20 +2309,123 @@ def test_preview_can_be_rebuilt_with_a_different_player_count(
     assert set(menu.bracket_view.match_rects) == {"W1"}
 
 
-def test_long_names_are_readable_through_tooltips(menu: MainMenu, entry: PlayerEntry) -> None:
+def test_long_names_are_elided_without_tooltips(menu: MainMenu, entry: PlayerEntry) -> None:
     long_name = "A very long player name " * 20
     for name in [long_name, "Bob"]:
         entry.name_input.setText(name)
         entry.add_button.click()
+    assert entry.player_list.item(0) is not None
+    assert entry.player_list.item(0).toolTip() == ""
     entry.start_button.click()
-    labels = [
-        item
-        for item in menu.bracket_view.scene.items()
-        if isinstance(item, QGraphicsTextItem) and item.toolTip() == long_name.strip()
+    texts = [
+        item for item in menu.bracket_view.scene.items() if isinstance(item, QGraphicsTextItem)
     ]
+    labels = [item for item in texts if item.toPlainText().startswith("A very long player name")]
 
     assert len(labels) == 1
+    assert labels[0].toPlainText().endswith("…")
     assert labels[0].toPlainText() != long_name.strip()
+    assert all(item.toolTip() == "" for item in texts)
+
+
+def test_import_tooltip_matches_selected_format(menu: MainMenu) -> None:
+    assert all(button.toolTip() == "" for button in menu._menu_buttons())
+    for button in (menu.single_button, menu.double_button):
+        button.click()
+        tooltip = menu.player_entry.import_button.toolTip().lower()
+        assert "chip" not in tooltip
+        assert "one player name per line" in tooltip
+        menu.pages.setCurrentWidget(menu.menu_page)
+    menu.chip_button.click()
+    chip_tooltip = menu.player_entry.import_button.toolTip()
+    assert "name,chips" in chip_tooltip
+    assert "default to 4" in chip_tooltip
+
+
+def test_setup_button_tooltips_reflect_state(menu: MainMenu, chip_entry: PlayerEntry) -> None:
+    assert chip_entry.add_button.toolTip() == ""
+    assert "Select a player" in chip_entry.remove_button.toolTip()
+    assert "at least two players" in chip_entry.start_button.toolTip()
+
+    for index in range(2):
+        chip_entry.name_input.setText(f"P{index}")
+        chip_entry.chip_count_input.setText("3")
+        chip_entry.add_button.click()
+    assert chip_entry.start_button.toolTip() == ""
+    assert chip_entry.remove_button.toolTip() == ""
+
+    chip_entry.player_list.clearSelection()
+    assert "Select a player" in chip_entry.remove_button.toolTip()
+
+    first = chip_entry.player_list.item(0)
+    assert first is not None
+    chip_entry._edit_chip_player(first)
+    assert "Save changes" in chip_entry.add_button.toolTip()
+
+    chip_entry.restore_chip_setup([f"P{i}" for i in range(_PLAYER_LIMIT)], [3] * _PLAYER_LIMIT, 2)
+    assert "32-player limit" in chip_entry.add_button.toolTip()
+
+
+def test_tournament_action_button_tooltips(
+    menu: MainMenu, entry: PlayerEntry, tmp_path: Path
+) -> None:
+    for name in ["Alice", "Bob", "Carol"]:
+        entry.name_input.setText(name)
+        entry.add_button.click()
+    entry.start_button.click()
+    _wait_scheduling(menu)
+
+    for view in (menu.bracket_view, menu.chip_view):
+        assert "No recorded actions" in view.undo_button.toolTip()
+        assert "withdraw" in view.players_button.toolTip()
+        assert view.back_button.toolTip() == ""
+
+    state = menu.tournament
+    assert state is not None
+    active = next(item for item in state.progress if item.status == "in_progress")
+    winner = match_players(state, active.match_id)[0]
+    assert winner is not None
+    menu._record_result(active.match_id, winner)
+    _wait_scheduling(menu)
+    assert "Reverse the most recent" in menu.bracket_view.undo_button.toolTip()
+    assert "Reverse the most recent" in menu.chip_view.undo_button.toolTip()
+
+    assert menu.tournament is not None
+    legacy_path = tmp_path / "legacy.json"
+    save_tournament(legacy_path, menu.tournament)
+    with patch("main_menu.QFileDialog.getOpenFileName", return_value=(str(legacy_path), "")):
+        menu._load_tournament()
+    for view in (menu.bracket_view, menu.chip_view):
+        assert "read-only legacy" in view.undo_button.toolTip()
+        assert "read-only legacy" in view.players_button.toolTip()
+
+
+def test_players_dialog_withdraw_button_tooltips(menu: MainMenu, entry: PlayerEntry) -> None:
+    for name in ["Alice", "Bob", "Carol"]:
+        entry.name_input.setText(name)
+        entry.add_button.click()
+    entry.start_button.click()
+    _wait_scheduling(menu)
+    state = menu.tournament
+    assert state is not None
+    active = next(item for item in state.progress if item.status == "in_progress")
+    winner = match_players(state, active.match_id)[0]
+    assert winner is not None
+    menu._record_result(active.match_id, winner)
+    _wait_scheduling(menu)
+
+    assert menu.tournament is not None
+    dialog = _PlayersDialog(menu.tournament, menu)
+    assert "Select an active player" in dialog.withdraw_button.toolTip()
+    for row in range(dialog.roster.topLevelItemCount()):
+        item = dialog.roster.topLevelItem(row)
+        assert item is not None
+        dialog.roster.setCurrentItem(item)
+        if item.data(1, Qt.ItemDataRole.UserRole):
+            assert "prompts to confirm" in dialog.withdraw_button.toolTip()
+        else:
+            assert "Only active players" in dialog.withdraw_button.toolTip()
+    dialog.deleteLater()
 
 
 def test_window_closes_from_preview(menu: MainMenu, entry: PlayerEntry) -> None:
@@ -2390,7 +2501,7 @@ def test_table_badge_preserves_custom_name_and_clears_when_draw_changes(
     texts = [item for item in view.scene.items() if isinstance(item, QGraphicsTextItem)]
     badge = next(item for item in texts if item.toPlainText() == "Table 2")
 
-    assert badge.toolTip() == "Feature table"
+    assert badge.toolTip() == ""
     assert sum(item.toPlainText().startswith("Table ") for item in texts) == 1
     assert any(item.toPlainText() == "In progress · Feature table" for item in texts)
     assert view.match_rects["W2"].contains(badge.sceneBoundingRect())
@@ -2411,9 +2522,7 @@ def test_table_badge_preserves_custom_name_and_clears_when_draw_changes(
     ["Feature table", "Feature table " * 100, "X" * 200],
     ids=["custom", "long", "unbroken"],
 )
-def test_wrapped_match_notes_fit_inside_cards_with_full_tooltips(
-    menu: MainMenu, label: str
-) -> None:
+def test_wrapped_match_notes_fit_inside_cards_without_tooltips(menu: MainMenu, label: str) -> None:
     view = menu.bracket_view
     draw = build_preview(["Alice", "Bob", "Carol", "Dana"], "Double Elimination")
     view.show_tournament(
@@ -2426,18 +2535,16 @@ def test_wrapped_match_notes_fit_inside_cards_with_full_tooltips(
             draw_locked=True,
         )
     )
-    for match_id, note in [
-        ("W1", f"In progress · {label}"),
-        ("RESET", "If losers' finalist wins F1"),
+    texts = [item for item in view.scene.items() if isinstance(item, QGraphicsTextItem)]
+    for match_id, prefix, full_note in [
+        ("W1", "In progress · ", f"In progress · {label}"),
+        ("RESET", "If losers' finalist wins F1", "If losers' finalist wins F1"),
     ]:
-        item = next(
-            item
-            for item in view.scene.items()
-            if isinstance(item, QGraphicsTextItem) and item.toolTip() == note
-        )
+        item = next(item for item in texts if item.toPlainText().startswith(prefix))
         assert view.match_rects[match_id].contains(item.sceneBoundingRect())
+        assert item.toolTip() == ""
         if label == "Feature table" or match_id == "RESET":
-            assert item.toPlainText() == note
+            assert item.toPlainText() == full_note
         else:
             assert item.toPlainText().endswith("…")
 

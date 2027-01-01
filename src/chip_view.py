@@ -109,7 +109,7 @@ class _ResultDialog(QDialog):
         for button in self.winner_buttons:
             button.setMinimumHeight(round(button.minimumHeight() * OPERATOR_DIALOG_SCALE))
             text = QFontMetrics(button.font()).elidedText(
-                button.toolTip(),
+                button.accessibleName(),
                 Qt.TextElideMode.ElideRight,
                 round(520 * OPERATOR_DIALOG_SCALE),
             )
@@ -119,7 +119,6 @@ class _ResultDialog(QDialog):
         button = QPushButton()
         text = QFontMetrics(button.font()).elidedText(label, Qt.TextElideMode.ElideRight, 520)
         button.setText(text.replace("&", "&&"))
-        button.setToolTip(label)
         button.setAccessibleName(label)
         button.setMinimumHeight(48)
         _keyboard_button(button)
@@ -134,8 +133,8 @@ class _ResultDialog(QDialog):
 class _ElidedLabel(QLabel):
     def __init__(self, text: str, *, bold: bool = False) -> None:
         super().__init__(text)
+        self.full_text = text
         self.setTextFormat(Qt.TextFormat.PlainText)
-        self.setToolTip(text)
         font = self.font()
         font.setBold(bold)
         self.setFont(font)
@@ -145,7 +144,7 @@ class _ElidedLabel(QLabel):
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self.setText(
-            self.fontMetrics().elidedText(self.toolTip(), Qt.TextElideMode.ElideRight, self.width())
+            self.fontMetrics().elidedText(self.full_text, Qt.TextElideMode.ElideRight, self.width())
         )
 
 
@@ -190,7 +189,7 @@ class _MatchCard(QPushButton):
         )
         self.setAccessibleName(
             f"{match.identifier}, {badge.text()}, "
-            + " versus ".join(label.toolTip() for label in self.player_labels)
+            + " versus ".join(label.full_text for label in self.player_labels)
             + f", {status}"
         )
 
@@ -211,7 +210,6 @@ class _MatchCard(QPushButton):
         else:
             footer.addStretch()
         self.timer_label = _label("")
-        self.timer_label.setToolTip("Match duration (minutes:seconds)")
         footer.addWidget(self.timer_label, 0, Qt.AlignmentFlag.AlignRight)
         layout.addLayout(footer)
         self._match = match
@@ -260,9 +258,11 @@ class ChipView(QWidget):
         self.status_label.setWordWrap(True)
         self.back_button = QPushButton("&Back to Menu")
         self.players_button = QPushButton("&Players…")
+        self.players_button.setToolTip("View all players and withdraw an active participant.")
         self.players_button.clicked.connect(self.players_requested.emit)
         self.undo_button = QPushButton("&Undo Last Action")
         self.undo_button.setEnabled(False)
+        self.undo_button.setToolTip("No recorded actions to undo yet.")
         self.undo_button.clicked.connect(self.undo_requested.emit)
         self.back_button.clicked.connect(self.back_requested.emit)
         self._build_layout()
@@ -431,7 +431,6 @@ class ChipView(QWidget):
             item = QTreeWidgetItem([name, str(player.chips)])
             item.setData(0, Qt.ItemDataRole.UserRole, index)
             item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            item.setToolTip(0, f"{player.name} · {status}")
             if player.chips == 0:
                 brush = self.palette().placeholderText()
                 item.setForeground(0, brush)

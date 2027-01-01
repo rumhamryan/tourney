@@ -91,7 +91,6 @@ class _BracketHeading(QWidget):
             for text, _ in columns:
                 label = QLabel(text, self)
                 label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                label.setToolTip(text)
                 label.setAccessibleName(text)
                 self.round_labels.append(label)
         for index, (label, (text, column)) in enumerate(
@@ -241,7 +240,7 @@ class _ResultDialog(QDialog):
         for button in self.winner_buttons:
             button.setMinimumHeight(round(button.minimumHeight() * OPERATOR_DIALOG_SCALE))
             text = QFontMetrics(button.font()).elidedText(
-                button.toolTip(),
+                button.accessibleName(),
                 Qt.TextElideMode.ElideRight,
                 round(520 * OPERATOR_DIALOG_SCALE),
             )
@@ -254,7 +253,6 @@ class _ResultDialog(QDialog):
             .elidedText(label, Qt.TextElideMode.ElideRight, 520)
             .replace("&", "&&")
         )
-        button.setToolTip(label)
         button.setAccessibleName(label)
         button.setMinimumHeight(48)
         button.setAutoDefault(False)
@@ -353,10 +351,12 @@ class BracketView(QWidget):
         self.addAction(self.save_action)
         self.players_button = QPushButton("&Players…")
         self.players_button.setAutoDefault(False)
+        self.players_button.setToolTip("View all players and withdraw an active participant.")
         self.players_button.clicked.connect(self.players_requested.emit)
         self.undo_button = QPushButton("&Undo Last Action")
         self.undo_button.setAutoDefault(False)
         self.undo_button.setEnabled(False)
+        self.undo_button.setToolTip("No recorded actions to undo yet.")
         self.undo_button.clicked.connect(self.undo_requested.emit)
 
     def _build_layout(self) -> None:
@@ -656,7 +656,6 @@ class BracketView(QWidget):
         if progress is None or progress.started_at_ms is None:
             return
         item = self._text("", rectangle.bottomRight(), color_role=QPalette.ColorRole.Text)
-        item.setToolTip("Match duration (minutes:seconds)")
         self._timer_items.append((item, rectangle, progress))
         self._refresh_timers()
 
@@ -680,13 +679,10 @@ class BracketView(QWidget):
         item.setX(rectangle.right() - 12 - item.sceneBoundingRect().width())
         background = self.palette().color(QPalette.ColorRole.Base)
         item.setDefaultTextColor(QColor(_winner_green(background)))
-        labels = {table.number: table.label for table in self.tournament.table_labels}
-        item.setToolTip(labels.get(progress.table_number, text))
 
     def _card_note(self, text: str, position: QPointF, *, timed: bool) -> None:
         width = CARD_WIDTH - 32 - (_TIMER_WIDTH if timed else 0)
         item = self._text(text, position, color_role=QPalette.ColorRole.Text)
-        item.setToolTip(text)
         metrics = QFontMetrics(item.font())
         item.setPlainText(metrics.elidedText(text, Qt.TextElideMode.ElideRight, 2 * width))
         item.setTextWidth(width)
@@ -697,7 +693,6 @@ class BracketView(QWidget):
         item.setPlainText(
             QFontMetrics(item.font()).elidedText(text, Qt.TextElideMode.ElideRight, CARD_WIDTH - 32)
         )
-        item.setToolTip(text)
         return item
 
     def _match_note(self, match: PreviewMatch, progress: MatchProgress | None) -> str:

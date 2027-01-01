@@ -139,7 +139,7 @@ class BracketRecapView(QScrollArea):
     @staticmethod
     def _players(state: TournamentState, recap: BracketRecap, layout: QVBoxLayout) -> None:
         advancement = _advancement(state)
-        table = ChipRecapView._player_table(layout, len(state.draw.names))
+        table = ChipRecapView._player_table(layout)
         for index, name in enumerate(state.draw.names):
             wins, losses = recap.wins[index], recap.losses[index]
             played = wins + losses
@@ -164,7 +164,7 @@ class BracketRecapView(QScrollArea):
         table.sortItems(_WINS_COLUMN, Qt.SortOrder.DescendingOrder)
 
     def _matches(self, state: TournamentState, recap: BracketRecap, layout: QVBoxLayout) -> None:
-        table = ChipRecapView._history_table(layout, len(recap.matches))
+        table = ChipRecapView._history_table(layout)
         for match in recap.matches:
             participants = [
                 (index, state.draw.names[index]) for index in match.players if index is not None
