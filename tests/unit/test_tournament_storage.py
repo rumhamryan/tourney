@@ -10,7 +10,7 @@ from table_scheduler import schedule_tables
 from tournament_state import MatchProgress, TableLabel, TournamentState, record_result
 from tournament_storage import dumps_tournament, loads_tournament
 
-_CURRENT_SCHEMA_VERSION = 2
+_CURRENT_SCHEMA_VERSION = 3
 
 
 @pytest.fixture
@@ -59,7 +59,26 @@ def test_version_one_bracket_defaults_to_no_withdrawals(state: TournamentState) 
     payload = json.loads(dumps_tournament(state))
     payload["schema_version"] = 1
     del payload["withdrawn"]
+    del payload["on_hold"]
     assert loads_tournament(json.dumps(payload)) == state
+
+
+def test_version_two_bracket_defaults_to_no_holds_and_rejects_v3_field(
+    state: TournamentState,
+) -> None:
+    payload = json.loads(dumps_tournament(state))
+    payload["schema_version"] = 2
+    with pytest.raises(ValueError, match="version 2"):
+        loads_tournament(json.dumps(payload))
+    del payload["on_hold"]
+    assert loads_tournament(json.dumps(payload)) == state
+
+
+def test_held_bracket_snapshot_round_trips(state: TournamentState) -> None:
+    from tournament_state import hold_player
+
+    updated = hold_player(state, 2)
+    assert loads_tournament(dumps_tournament(updated)) == updated
 
 
 def test_withdrawn_bracket_snapshot_round_trips(state: TournamentState) -> None:

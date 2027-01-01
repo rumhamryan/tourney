@@ -352,7 +352,9 @@ class BracketView(QWidget):
         self.addAction(self.save_action)
         self.players_button = QPushButton("&Players…")
         self.players_button.setAutoDefault(False)
-        self.players_button.setToolTip("View all players and withdraw an active participant.")
+        self.players_button.setToolTip(
+            "View players, put someone on hold, or withdraw an active participant."
+        )
         self.players_button.clicked.connect(self.players_requested.emit)
         self.undo_button = QPushButton("&Undo Last Action")
         self.undo_button.setAutoDefault(False)
@@ -519,12 +521,22 @@ class BracketView(QWidget):
             self.title_label.setText("Tournament Bracket")
 
     def _show_completion(self) -> None:
-        if self.tournament is not None:
-            champion = champion_index(self.tournament)
-            if champion is not None:
-                self.status_label.setText(f"Winner: {self.tournament.draw.names[champion]}")
-            elif tournament_finished(self.tournament):
-                self.status_label.setText("Tournament finished · No winner")
+        if self.tournament is None:
+            return
+        champion = champion_index(self.tournament)
+        if champion is not None:
+            self.status_label.setText(f"Winner: {self.tournament.draw.names[champion]}")
+        elif tournament_finished(self.tournament):
+            self.status_label.setText("Tournament finished · No winner")
+        elif self.tournament.on_hold:
+            active = any(item.status == "in_progress" for item in self.tournament.progress)
+            count = len(self.tournament.on_hold)
+            noun = "player" if count == 1 else "players"
+            self.status_label.setText(
+                f"{count} {noun} on hold · Use Players… to resume."
+                if active
+                else "All ready matches are waiting on players on hold. Use Players… to resume."
+            )
 
     def set_scheduling(self, busy: bool) -> None:
         """Disable result entry while a scheduling snapshot is being computed."""
@@ -617,6 +629,8 @@ class BracketView(QWidget):
         name = self.draw.names[player_index]
         if self.tournament is not None and player_index in self.tournament.withdrawn:
             return f"{name} · Withdrawn"
+        if self.tournament is not None and player_index in self.tournament.on_hold:
+            return f"{name} · On hold"
         return name
 
     def _card(self, match: PreviewMatch, rectangle: QRectF) -> None:
@@ -698,9 +712,21 @@ class BracketView(QWidget):
         )
         return item
 
+    def _is_held_match(self, match: PreviewMatch) -> bool:
+        if (
+            self.tournament is None
+            or not self.tournament.on_hold
+            or match.identifier in self.outcomes
+        ):
+            return False
+        players = tuple(_resolve(source, self.outcomes) for source in match.slots)
+        return all(player is not None for player in players) and any(
+            player in self.tournament.on_hold for player in players
+        )
+
     def _match_note(self, match: PreviewMatch, progress: MatchProgress | None) -> str:
         if self.tournament is None or progress is None or progress.status == "pending":
-            return self._preview_note(match)
+            return "On hold" if self._is_held_match(match) else self._preview_note(match)
         if progress.status == "forfeit":
             return "Forfeit"
         if progress.status == "no_contest":

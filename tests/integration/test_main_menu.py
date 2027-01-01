@@ -2428,14 +2428,19 @@ def test_players_dialog_withdraw_button_tooltips(menu: MainMenu, entry: PlayerEn
     assert menu.tournament is not None
     dialog = _PlayersDialog(menu.tournament, menu)
     assert "Select an active player" in dialog.withdraw_button.toolTip()
+    assert "put them on hold" in dialog.hold_button.toolTip()
     for row in range(dialog.roster.topLevelItemCount()):
         item = dialog.roster.topLevelItem(row)
         assert item is not None
         dialog.roster.setCurrentItem(item)
         if item.data(1, Qt.ItemDataRole.UserRole):
             assert "prompts to confirm" in dialog.withdraw_button.toolTip()
+            assert dialog.hold_button.isEnabled()
+            assert "hold" in dialog.hold_button.toolTip().lower()
         else:
             assert "Only active players" in dialog.withdraw_button.toolTip()
+            assert not dialog.hold_button.isEnabled()
+            assert "Only active players" in dialog.hold_button.toolTip()
     dialog.deleteLater()
 
 

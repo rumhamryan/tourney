@@ -840,3 +840,107 @@ def test_error_messages_keep_native_labels_and_readable_text(
     assert messages == [text]
     assert readable == [True]
     assert text_editors == [False]
+
+
+def _first_active_player(window: MainMenu, format_: str) -> int:
+    if format_ == "Chip Tournament":
+        assert window.chip_tournament is not None
+        return window.chip_tournament.rounds[0].matches[0].players[0]
+    from tournament_state import match_players
+
+    assert window.tournament is not None
+    active = next(item for item in window.tournament.progress if item.status == "in_progress")
+    player = match_players(window.tournament, active.match_id)[0]
+    assert player is not None
+    return player
+
+
+def _click_hold_in_dialog(player_index: int, expected_label: str) -> None:
+    dialog = QApplication.activeModalWidget()
+    assert isinstance(dialog, _PlayersDialog)
+    item = dialog.roster.topLevelItem(player_index)
+    assert item is not None
+    if expected_label == "Resume":
+        assert item.text(1) == "On hold"
+    dialog.roster.setCurrentItem(item)
+    assert dialog.hold_button.isEnabled()
+    assert dialog.hold_button.text() == expected_label
+    dialog.hold_button.click()
+
+
+def _assert_held_ui(window: MainMenu, format_: str, active_player: int) -> None:
+    if format_ == "Chip Tournament":
+        assert window.chip_tournament is not None
+        assert window.chip_tournament.players[active_player].on_hold is True
+        assert window.chip_tournament.rounds[0].matches[0].table_number is None
+        assert window.chip_tournament.rounds[0].matches[1].table_number == 1
+        assert "on hold" in window.chip_view.status_label.text()
+        assert any(
+            (row := window.chip_view.leaderboard.topLevelItem(i)) is not None
+            and "On hold" in row.text(0)
+            for i in range(window.chip_view.leaderboard.topLevelItemCount())
+        )
+        return
+    assert window.tournament is not None
+    assert active_player in window.tournament.on_hold
+    assert "on hold" in window.bracket_view.status_label.text()
+    active_after = [item for item in window.tournament.progress if item.status == "in_progress"]
+    assert len(active_after) == 1
+
+
+@pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination", "Chip Tournament"])
+def test_players_dialog_hold_resume_reload_and_undo(
+    window: MainMenu, tmp_path: Path, format_: str
+) -> None:
+    path = tmp_path / "hold.json"
+    with (
+        patch("main_menu.QFileDialog.getSaveFileName", return_value=(str(path), "")),
+        patch("main_menu.shuffle_names", side_effect=lambda names: names),
+    ):
+        if format_ == "Chip Tournament":
+            window.player_entry.restore_chip_setup(["A", "B", "C", "D"], [3] * 4, 1)
+        window._show_preview(format_, ["A", "B", "C", "D"], 1)
+    wait(window)
+    original = window.document
+    active_player = _first_active_player(window, format_)
+
+    QTimer.singleShot(0, lambda: _click_hold_in_dialog(active_player, "Put on Hold"))
+    with patch("main_menu.MainMenu._confirm_action") as confirm:
+        window._show_players()
+    wait(window)
+    confirm.assert_not_called()
+    held_doc = window.document
+    assert load_document(path) == held_doc
+    assert "putting" in window._undo_description()
+    assert "table assignments" in window._undo_description()
+    _assert_held_ui(window, format_, active_player)
+
+    QTimer.singleShot(0, lambda: _click_hold_in_dialog(active_player, "Resume"))
+    window._show_players()
+    wait(window)
+    assert load_document(path) == window.document
+    assert "resuming" in window._undo_description()
+
+    with patch("main_menu.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+        window._load_tournament()
+    with patch("main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.Yes):
+        window._undo_result()
+        assert window.document == held_doc
+        window._undo_result()
+    assert window.document == original
+
+
+def test_hold_schedule_failure_preserves_tournament(window: MainMenu, tmp_path: Path) -> None:
+    path = tmp_path / "hold-failure.json"
+    start(window, path)
+    original = window.document
+    contents = path.read_bytes()
+    with (
+        patch("main_menu.schedule_tables", side_effect=RuntimeError("scheduler failed")),
+        patch("main_menu.MainMenu._show_warning") as warning,
+    ):
+        window._set_player_hold(0, on_hold=True)
+    warning.assert_called_once()
+    assert window.document == original
+    assert path.read_bytes() == contents
+    assert window.bracket_view.players_button.isEnabled()

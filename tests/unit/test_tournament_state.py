@@ -322,6 +322,60 @@ def test_completed_final_and_locked_draw_without_results_are_valid(state: Tourna
     validate_tournament(replace(state, draw_locked=True))
 
 
+def test_hold_player_pauses_active_match_and_excludes_from_ready_matches(
+    state: TournamentState,
+) -> None:
+    from tournament_state import hold_player, resume_player
+
+    active = replace(
+        state,
+        progress=(MatchProgress("W1", "in_progress", table_number=1, started_at_ms=1000),),
+        draw_locked=True,
+    )
+    held = hold_player(active, 0)
+    assert held.on_hold == (0,)
+    assert held.progress == ()
+    assert [match.identifier for match in ready_matches(held)] == ["W2"]
+    resumed = resume_player(held, 0)
+    assert resumed.on_hold == ()
+    assert [match.identifier for match in ready_matches(resumed)] == ["W1", "W2"]
+
+
+def test_hold_validation_and_pruning_on_withdrawal_and_completion(state: TournamentState) -> None:
+    from tournament_state import hold_player, resume_player, withdraw_player
+
+    target = 2
+    held = hold_player(state, target)
+    with pytest.raises(ValueError, match="already on hold"):
+        hold_player(held, target)
+    with pytest.raises(ValueError, match="currently on hold"):
+        resume_player(state, target)
+    with pytest.raises(ValueError, match="cannot occupy a table"):
+        validate_tournament(
+            replace(
+                held,
+                progress=(MatchProgress("W2", "in_progress", table_number=1),),
+                draw_locked=True,
+            )
+        )
+    with pytest.raises(ValueError, match="Invalid held"):
+        validate_tournament(replace(state, on_hold=(target, target)))
+    withdrawn = withdraw_player(held, target)
+    assert withdrawn.on_hold == ()
+    assert target in withdrawn.withdrawn
+    two_player = TournamentState(
+        build_preview(["A", "B"], "Single Elimination"), ("A", "B"), 1, draw_locked=True
+    )
+    with pytest.raises(ValueError, match="Only eligible"):
+        validate_tournament(
+            replace(
+                two_player,
+                progress=(MatchProgress("W1", "completed", winner_index=0),),
+                on_hold=(0,),
+            )
+        )
+
+
 @pytest.mark.parametrize("start, finish", [(-1, None), (True, None), (None, 1), (10, 9)])
 def test_invalid_match_timing_is_rejected(
     state: TournamentState, start: int | None, finish: int | None

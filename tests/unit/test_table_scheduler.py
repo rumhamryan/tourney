@@ -239,3 +239,37 @@ def test_match_timer_starts_on_assignment_and_freezes_on_result(format_: str) ->
     assert frozen.started_at_ms == running.started_at_ms
     assert frozen.finished_at_ms == finished
     assert running.finished_at_ms is None
+
+
+@pytest.mark.parametrize("tournament_format", ["Single Elimination", "Double Elimination"])
+def test_holding_active_player_frees_table_for_next_ready_match(tournament_format: str) -> None:
+    from tournament_state import hold_player, resume_player
+
+    initial = schedule_tables(_state(6, 1, tournament_format)).state
+    active = next(item for item in initial.progress if item.status == "in_progress")
+    held_player = match_players(initial, active.match_id)[0]
+    assert held_player is not None
+
+    held = hold_player(initial, held_player)
+    dispatched = schedule_tables(held)
+    next_active = [item for item in dispatched.state.progress if item.status == "in_progress"]
+    assert len(next_active) == 1
+    assert next_active[0].match_id != active.match_id
+    assert next_active[0].table_number == 1
+    assert held_player not in match_players(dispatched.state, next_active[0].match_id)
+    if tournament_format == "Double Elimination":
+        assert dispatched.solver_status == "OPTIMAL"
+
+    # Holding all remaining ready players leaves tables free without solver failure.
+    all_held = dispatched.state
+    for match in all_held.draw.matches:
+        players = match_players(all_held, match.identifier)
+        if players[0] is not None and players[1] is not None and players[0] not in all_held.on_hold:
+            all_held = hold_player(all_held, players[0])
+    idle = schedule_tables(all_held).state
+    assert not any(item.status == "in_progress" for item in idle.progress)
+
+    resumed = schedule_tables(resume_player(idle, held_player)).state
+    resumed_active = [item for item in resumed.progress if item.status == "in_progress"]
+    assert [item.match_id for item in resumed_active] == [active.match_id]
+    assert resumed_active[0].table_number == 1

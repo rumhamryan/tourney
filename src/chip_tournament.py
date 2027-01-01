@@ -28,6 +28,7 @@ class ChipPlayer:
     byes: int = 0
     withdrawn_round: int | None = None
     forfeited_chips: int = 0
+    on_hold: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,14 @@ def _validate_players(state: ChipTournament) -> None:
         if not _number(player.byes, len(state.rounds)):
             raise ValueError("Invalid bye count.")
         _validate_withdrawal(player, len(state.rounds))
+        _validate_hold(player)
+
+
+def _validate_hold(player: ChipPlayer) -> None:
+    if type(player.on_hold) is not bool:
+        raise ValueError("Player hold flag must be true or false.")
+    if player.on_hold and player.chips == 0:
+        raise ValueError("Eliminated or withdrawn players cannot be on hold.")
 
 
 def _validate_withdrawal(player: ChipPlayer, rounds: int) -> None:
@@ -194,6 +203,8 @@ def validate_tournament(state: ChipTournament) -> None:
         p.byes for p in state.players
     ]:
         raise ValueError("Chip or bye counts disagree with the recorded rounds.")
+    if tournament_finished(state) and any(player.on_hold for player in state.players):
+        raise ValueError("Players cannot be on hold after a tournament finishes.")
 
 
 def _validate_match_withdrawal(match: ChipMatch, state: ChipTournament, number: int) -> None:
@@ -211,6 +222,10 @@ def _validate_match_withdrawal(match: ChipMatch, state: ChipTournament, number: 
         and any(state.players[index].withdrawn_round == number for index in match.players)
     ):
         raise ValueError("Withdrawn players cannot have unfinished matchups.")
+    if match.table_number is not None and any(
+        state.players[index].on_hold for index in match.players
+    ):
+        raise ValueError("Players on hold cannot occupy a table.")
 
 
 def champion_index(state: ChipTournament) -> int | None:
@@ -241,6 +256,7 @@ def _dispatch(state: ChipTournament) -> ChipTournament:
             match.winner_index is not None
             or match.table_number is not None
             or match.disposition == "cancelled"
+            or any(state.players[player].on_hold for player in match.players)
         ):
             continue
         if len(occupied) == state.table_count:
@@ -384,9 +400,75 @@ def record_result(state: ChipTournament, match_id: str, winner_index: int) -> Ch
     result = replace(
         state, players=tuple(players), rounds=(*state.rounds[:-1], replace(round_, matches=matches))
     )
-    result = resume_tournament(result)
+    result = resume_tournament(_prune_holds(result))
     validate_tournament(result)
     return result
+
+
+def _prune_holds(state: ChipTournament) -> ChipTournament:
+    finished = tournament_finished(state)
+    if not any(player.on_hold and (finished or player.chips == 0) for player in state.players):
+        return state
+    players = tuple(
+        replace(player, on_hold=False) if finished or player.chips == 0 else player
+        for player in state.players
+    )
+    return replace(state, players=players)
+
+
+def _hold_state(state: ChipTournament, player_index: int) -> ChipTournament:
+    """Put one eligible player on hold and unassign any active match without dispatching."""
+    validate_tournament(state)
+    if type(player_index) is not int or player_index not in eligible_players(state):
+        raise ValueError("Choose a participant who is still competing.")
+    if state.players[player_index].on_hold:
+        raise ValueError("This player is already on hold.")
+    players = list(state.players)
+    players[player_index] = replace(players[player_index], on_hold=True)
+    round_ = state.rounds[-1]
+    matches = tuple(
+        replace(match, table_number=None, started_at_ms=None)
+        if player_index in match.players and match.winner_index is None
+        else match
+        for match in round_.matches
+    )
+    updated = replace(
+        state,
+        players=tuple(players),
+        rounds=(*state.rounds[:-1], replace(round_, matches=matches)),
+    )
+    validate_tournament(updated)
+    return updated
+
+
+def hold_player(state: ChipTournament, player_index: int) -> ChipTournament:
+    """Pause table assignments for one player and fill any freed table."""
+    updated = resume_tournament(_hold_state(state, player_index))
+    validate_tournament(updated)
+    return updated
+
+
+def _resume_state(state: ChipTournament, player_index: int) -> ChipTournament:
+    """Remove one player's hold without dispatching free tables."""
+    validate_tournament(state)
+    if (
+        type(player_index) is not int
+        or not 0 <= player_index < len(state.players)
+        or not state.players[player_index].on_hold
+    ):
+        raise ValueError("Choose a participant who is currently on hold.")
+    players = list(state.players)
+    players[player_index] = replace(players[player_index], on_hold=False)
+    updated = replace(state, players=tuple(players))
+    validate_tournament(updated)
+    return updated
+
+
+def resume_player(state: ChipTournament, player_index: int) -> ChipTournament:
+    """Return a held player to table scheduling and fill any free table."""
+    updated = resume_tournament(_resume_state(state, player_index))
+    validate_tournament(updated)
+    return updated
 
 
 def withdraw_player(state: ChipTournament, player_index: int) -> ChipTournament:
@@ -404,7 +486,11 @@ def _withdrawal_state(state: ChipTournament, player_index: int) -> ChipTournamen
     players = list(state.players)
     player = players[player_index]
     players[player_index] = replace(
-        player, chips=0, withdrawn_round=len(state.rounds), forfeited_chips=player.chips
+        player,
+        chips=0,
+        withdrawn_round=len(state.rounds),
+        forfeited_chips=player.chips,
+        on_hold=False,
     )
     matches = tuple(_withdraw_match(match, player_index) for match in state.rounds[-1].matches)
     updated = replace(
@@ -429,6 +515,7 @@ def _withdrawal_state(state: ChipTournament, player_index: int) -> ChipTournamen
         updated = replace(
             updated, rounds=(*updated.rounds[:-1], replace(updated.rounds[-1], matches=matches))
         )
+    updated = _prune_holds(updated)
     validate_tournament(updated)
     return updated
 

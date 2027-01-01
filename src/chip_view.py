@@ -232,7 +232,11 @@ class _MatchCard(QPushButton):
             return f"Winner: {state.players[match.winner_index].name}"
         if match.disposition == "cancelled":
             return "Cancelled · Tournament finished"
-        return "In progress" if match.table_number else "Waiting for a table"
+        if match.table_number:
+            return "In progress"
+        if any(state.players[index].on_hold for index in match.players):
+            return "On hold"
+        return "Waiting for a table"
 
 
 class ChipView(QWidget):
@@ -258,7 +262,9 @@ class ChipView(QWidget):
         self.status_label.setWordWrap(True)
         self.back_button = QPushButton("&Back to Menu")
         self.players_button = QPushButton("&Players…")
-        self.players_button.setToolTip("View all players and withdraw an active participant.")
+        self.players_button.setToolTip(
+            "View players, put someone on hold, or withdraw an active participant."
+        )
         self.players_button.clicked.connect(self.players_requested.emit)
         self.undo_button = QPushButton("&Undo Last Action")
         self.undo_button.setEnabled(False)
@@ -395,12 +401,7 @@ class ChipView(QWidget):
             matches=(match for group in state.rounds for match in group.matches),
             finished=finished,
         )
-        champion = champion_index(state)
-        self.status_label.setText(
-            f"Winner: {state.players[champion].name}"
-            if champion is not None
-            else f"{sum(player.chips > 0 for player in state.players)} players remaining"
-        )
+        self.status_label.setText(self._status_text(state))
         self._show_leaderboard(state)
         with QSignalBlocker(self.round_selector):
             self.round_selector.clear()
@@ -415,19 +416,34 @@ class ChipView(QWidget):
         if finished:
             self.recap.show_tournament(state)
 
+    @staticmethod
+    def _status_text(state: ChipTournament) -> str:
+        champion = champion_index(state)
+        if champion is not None:
+            return f"Winner: {state.players[champion].name}"
+        remaining = sum(player.chips > 0 for player in state.players)
+        held = sum(player.on_hold for player in state.players)
+        if not held:
+            return f"{remaining} players remaining"
+        active = any(match.table_number is not None for match in state.rounds[-1].matches)
+        if active:
+            return f"{remaining} players remaining · {held} on hold"
+        noun = "player" if held == 1 else "players"
+        return f"{remaining} players remaining · Waiting on {held} {noun} on hold"
+
     def _show_leaderboard(self, state: ChipTournament) -> None:
         self.leaderboard.clear()
         ordered = sorted(range(len(state.players)), key=lambda index: -state.players[index].chips)
         for index in ordered:
             player = state.players[index]
-            status = (
-                "Withdrawn"
-                if player.withdrawn_round is not None
-                else "Eliminated"
-                if player.chips == 0
-                else f"{player.chips} chips remaining"
-            )
-            name = f"{player.name} · {status}" if player.chips == 0 else player.name
+            if player.withdrawn_round is not None:
+                name = f"{player.name} · Withdrawn"
+            elif player.chips == 0:
+                name = f"{player.name} · Eliminated"
+            elif player.on_hold:
+                name = f"{player.name} · On hold"
+            else:
+                name = player.name
             item = QTreeWidgetItem([name, str(player.chips)])
             item.setData(0, Qt.ItemDataRole.UserRole, index)
             item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)

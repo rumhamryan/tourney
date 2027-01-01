@@ -40,13 +40,16 @@ from bracket_view import BracketView
 from chip_tournament import ChipTournament
 from chip_tournament import champion_index as chip_champion
 from chip_tournament import eligible_players as chip_eligible
+from chip_tournament import hold_player as hold_chip_player
 from chip_tournament import record_result as record_chip_result
+from chip_tournament import resume_player as resume_chip_player
 from chip_tournament import start_tournament as start_chip_tournament
 from chip_tournament import withdraw_player as withdraw_chip_player
 from chip_view import ChipView
 from player_entry import PlayerEntry
 from table_scheduler import SchedulingResult, schedule_tables
 from tournament_file import (
+    HoldRecord,
     ResultRecord,
     TournamentDocument,
     TournamentSnapshot,
@@ -62,6 +65,8 @@ from tournament_state import (
     match_players,
     record_result,
 )
+from tournament_state import hold_player as hold_bracket_player
+from tournament_state import resume_player as resume_bracket_player
 from tournament_state import (
     withdraw_player as withdraw_bracket_player,
 )
@@ -77,6 +82,9 @@ from ui_metrics import (
 )
 
 _SCALE_CHANGE_THRESHOLD = 0.01
+_PLAYER_ROLE = Qt.ItemDataRole.UserRole
+_HOLD_ROLE = Qt.ItemDataRole.UserRole + 1
+_PLAYING_ROLE = Qt.ItemDataRole.UserRole + 2
 
 
 def _participant_names(state: TournamentSnapshot) -> tuple[str, ...]:
@@ -87,44 +95,114 @@ def _participant_names(state: TournamentSnapshot) -> tuple[str, ...]:
     )
 
 
-def _participant_status(state: TournamentSnapshot, index: int) -> str:
+def _participant_on_hold(state: TournamentSnapshot, index: int) -> bool:
+    return (
+        index in state.on_hold
+        if isinstance(state, TournamentState)
+        else state.players[index].on_hold
+    )
+
+
+def _participant_assignments(state: TournamentSnapshot, index: int) -> dict[str, int | None]:
     if isinstance(state, TournamentState):
-        if index in state.withdrawn:
-            return "Withdrawn"
-        eligible = eligible_players(state)
-        champion = champion_index(state)
-        assignments = {
+        return {
             item.match_id: item.table_number
             for item in state.progress
             if item.status == "in_progress" and index in match_players(state, item.match_id)
         }
+    return {
+        match.identifier: match.table_number
+        for match in state.rounds[-1].matches
+        if match.table_number is not None and index in match.players
+    }
+
+
+def _participant_status(state: TournamentSnapshot, index: int) -> str:
+    if isinstance(state, TournamentState):
+        if index in state.withdrawn:
+            return "Withdrawn"
+        eligible, champion = eligible_players(state), champion_index(state)
     else:
         player = state.players[index]
         if player.withdrawn_round is not None:
             return f"Withdrawn · {player.forfeited_chips} chips forfeited"
-        eligible = chip_eligible(state)
-        champion = chip_champion(state)
-        assignments = {
-            match.identifier: match.table_number
-            for match in state.rounds[-1].matches
-            if match.table_number is not None and index in match.players
-        }
+        eligible, champion = chip_eligible(state), chip_champion(state)
     if champion == index:
         return "Winner"
     if index not in eligible:
         return "Eliminated"
-    if assignments:
+    if _participant_on_hold(state, index):
+        return "On hold"
+    if assignments := _participant_assignments(state, index):
         identifier, table = next(iter(assignments.items()))
-        return f"Playing · {_display_match_id(identifier)} · Table {table}"
-    return "Waiting for next match"
+        status = f"Playing · {_display_match_id(identifier)} · Table {table}"
+    else:
+        status = "Waiting for next match"
+    return status
+
+
+def _hold_tooltip(*, selected: bool, eligible: bool, on_hold: bool, playing: bool) -> str:
+    if not selected:
+        return "Select an active player to put them on hold or resume them."
+    if not eligible:
+        return "Only active players can be put on hold."
+    if on_hold:
+        return "Return this player to table scheduling immediately."
+    if playing:
+        return (
+            "Pause their current match, free their table, and hold future assignments "
+            "until you resume them."
+        )
+    return "Pause table assignments for this player until you resume them."
+
+
+def _withdraw_tooltip(*, selected: bool, eligible: bool) -> str:
+    if not selected:
+        return "Select an active player to withdraw them from the tournament."
+    if not eligible:
+        return "Only active players can be withdrawn."
+    return "Remove the selected player from the tournament (prompts to confirm)."
+
+
+def _apply_hold_change(
+    state: TournamentSnapshot, player_index: int, *, on_hold: bool
+) -> TournamentSnapshot:
+    if isinstance(state, TournamentState):
+        return (
+            hold_bracket_player(state, player_index)
+            if on_hold
+            else resume_bracket_player(state, player_index)
+        )
+    return (
+        hold_chip_player(state, player_index)
+        if on_hold
+        else resume_chip_player(state, player_index)
+    )
+
+
+def _hold_undo_description(name: str, *, on_hold: bool, tables_changed: bool) -> str:
+    if on_hold:
+        if tables_changed:
+            return (
+                f"Undo putting {name} on hold? This restores the previous table assignments. "
+                "Stop any affected play before confirming."
+            )
+        return f"Undo putting {name} on hold? {name} will return to normal table scheduling."
+    if tables_changed:
+        return (
+            f"Undo resuming {name}? This returns {name} to hold and restores the previous "
+            "table assignments. Stop any affected play before confirming."
+        )
+    return f"Undo resuming {name}? {name} will return to hold."
 
 
 class _PlayersDialog(QDialog):
-    """Inspect the full roster and select a participant for withdrawal."""
+    """Inspect the full roster and put players on hold, resume them, or withdraw them."""
 
     def __init__(self, state: TournamentSnapshot, parent: QWidget) -> None:
         super().__init__(parent)
         self.player_index: int | None = None
+        self.action: str | None = None
         self.setWindowTitle("Players")
         self.setMinimumSize(640, 420)
         layout = QVBoxLayout(self)
@@ -137,23 +215,27 @@ class _PlayersDialog(QDialog):
         self.roster.header().setStretchLastSection(True)
         self._populate(state)
         layout.addWidget(self.roster)
-        buttons = QHBoxLayout()
-        close = QPushButton("Close")
-        close.clicked.connect(self.reject)
-        self.withdraw_button = QPushButton("Withdraw…")
-        self.withdraw_button.clicked.connect(self._choose)
+        layout.addLayout(self._build_buttons())
         self.roster.itemSelectionChanged.connect(self._selection_changed)
         self._selection_changed()
-        buttons.addStretch()
-        buttons.addWidget(close)
-        buttons.addWidget(self.withdraw_button)
-        layout.addLayout(buttons)
         font = QFont(self.font())
         font.setPointSizeF(BODY_POINT_SIZE * OPERATOR_DIALOG_SCALE * 0.75)
         self.setFont(font)
-        for button in (close, self.withdraw_button):
+
+    def _build_buttons(self) -> QHBoxLayout:
+        buttons = QHBoxLayout()
+        close = QPushButton("Close")
+        close.clicked.connect(self.reject)
+        self.hold_button = QPushButton("Put on Hold")
+        self.hold_button.clicked.connect(self._toggle_hold)
+        self.withdraw_button = QPushButton("Withdraw…")
+        self.withdraw_button.clicked.connect(self._choose_withdraw)
+        buttons.addStretch()
+        for button in (close, self.hold_button, self.withdraw_button):
             button.setMinimumHeight(round(BUTTON_HEIGHT * OPERATOR_DIALOG_SCALE * 0.75))
             button.setAutoDefault(False)
+            buttons.addWidget(button)
+        return buttons
 
     def _populate(self, state: TournamentSnapshot) -> None:
         names = _participant_names(state)
@@ -163,26 +245,38 @@ class _PlayersDialog(QDialog):
         for index, name in enumerate(names):
             label = f"{name} · Player {index + 1}" if names.count(name) > 1 else name
             item = QTreeWidgetItem([label, _participant_status(state, index)])
-            item.setData(0, Qt.ItemDataRole.UserRole, index)
-            item.setData(1, Qt.ItemDataRole.UserRole, index in eligible)
+            item.setData(0, _PLAYER_ROLE, index)
+            item.setData(1, _PLAYER_ROLE, index in eligible)
+            item.setData(0, _HOLD_ROLE, _participant_on_hold(state, index))
+            item.setData(0, _PLAYING_ROLE, bool(_participant_assignments(state, index)))
             self.roster.addTopLevelItem(item)
 
     def _selection_changed(self) -> None:
         item = self.roster.currentItem()
-        eligible = bool(item and item.data(1, Qt.ItemDataRole.UserRole))
+        selected = item is not None
+        eligible = bool(item and item.data(1, _PLAYER_ROLE))
+        on_hold = bool(item and item.data(0, _HOLD_ROLE))
+        playing = bool(item and item.data(0, _PLAYING_ROLE))
+        self.hold_button.setEnabled(eligible)
+        self.hold_button.setText("Resume" if on_hold else "Put on Hold")
+        self.hold_button.setToolTip(
+            _hold_tooltip(selected=selected, eligible=eligible, on_hold=on_hold, playing=playing)
+        )
         self.withdraw_button.setEnabled(eligible)
-        if item is None:
-            tooltip = "Select an active player to withdraw them from the tournament."
-        elif not eligible:
-            tooltip = "Only active players can be withdrawn."
-        else:
-            tooltip = "Remove the selected player from the tournament (prompts to confirm)."
-        self.withdraw_button.setToolTip(tooltip)
+        self.withdraw_button.setToolTip(_withdraw_tooltip(selected=selected, eligible=eligible))
 
-    def _choose(self) -> None:
+    def _toggle_hold(self) -> None:
+        item = self.roster.currentItem()
+        if item is not None and self.hold_button.isEnabled():
+            self.player_index = int(item.data(0, _PLAYER_ROLE))
+            self.action = "resume" if bool(item.data(0, _HOLD_ROLE)) else "hold"
+            self.accept()
+
+    def _choose_withdraw(self) -> None:
         item = self.roster.currentItem()
         if item is not None and self.withdraw_button.isEnabled():
-            self.player_index = int(item.data(0, Qt.ItemDataRole.UserRole))
+            self.player_index = int(item.data(0, _PLAYER_ROLE))
+            self.action = "withdraw"
             self.accept()
 
 
@@ -679,12 +773,12 @@ class MainMenu(QDialog):
         undo_tooltip = (
             "Unavailable while viewing a read-only legacy tournament file."
             if not editable
-            else "Reverse the most recent match result or player withdrawal."
+            else "Reverse the most recent match result, hold change, or player withdrawal."
             if has_history
             else "No recorded actions to undo yet."
         )
         players_tooltip = (
-            "View all players and withdraw an active participant."
+            "View players, put someone on hold, or withdraw an active participant."
             if editable
             else "Unavailable while viewing a read-only legacy tournament file."
         )
@@ -759,6 +853,14 @@ class MainMenu(QDialog):
                 f"Undo {name}'s withdrawal? This restores the previous participants, chips, "
                 "pairings, and table assignments. Stop any affected play before confirming."
             )
+        if isinstance(record, HoldRecord):
+            name = _participant_names(record.before)[record.player_index]
+            tables_changed = self._active_assignments(record.before) != self._active_assignments(
+                self.document.state
+            )
+            return _hold_undo_description(
+                name, on_hold=record.on_hold, tables_changed=tables_changed
+            )
         table = self._active_assignments(record.before)[record.match_id]
         current_box = next(
             (
@@ -778,8 +880,32 @@ class MainMenu(QDialog):
             return
         dialog = _PlayersDialog(self.document.state, self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.player_index is not None:
-            self._withdraw_player(dialog.player_index)
+            if dialog.action == "withdraw":
+                self._withdraw_player(dialog.player_index)
+            elif dialog.action in {"hold", "resume"}:
+                self._set_player_hold(dialog.player_index, on_hold=dialog.action == "hold")
         dialog.deleteLater()
+
+    def _set_player_hold(self, player_index: int, *, on_hold: bool) -> None:
+        if self.document is None or self._pending_document or self._saving:
+            return
+        state = self.document.state
+        try:
+            updated = _apply_hold_change(state, player_index, on_hold=on_hold)
+        except ValueError as error:
+            title = "Could Not Put Player on Hold" if on_hold else "Could Not Resume Player"
+            self._show_warning(title, str(error))
+            return
+        candidate = TournamentDocument(
+            updated, (*self.document.history, HoldRecord(player_index, on_hold, state))
+        )
+        assert self.tournament_path is not None
+        if isinstance(updated, TournamentState):
+            self._pending_document = candidate
+            self._pending_path = self.tournament_path
+            self._schedule_tables()
+        else:
+            self._commit_document(candidate, self.tournament_path)
 
     def _withdraw_player(self, player_index: int) -> None:
         if self.document is None or self._pending_document or self._saving:

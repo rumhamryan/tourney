@@ -147,6 +147,23 @@ Review the confirmation: it shows which table assignment will be restored.
 Stop any affected play before confirming, since undo can bring an earlier
 match back onto a table.
 
+## Put a player on hold
+
+If a player steps away or is not ready when called to a table, click **Players…**,
+select their name, and click **Put on Hold**.
+
+- If the player is waiting, Tourney skips their match during table scheduling so
+  other ready matches can take open tables.
+- If the player is already assigned to a table, their active match is paused and
+  unassigned immediately (resetting its start timer), freeing that table so the
+  next ready match can start right away.
+
+Held players appear as **On hold** in the roster, on match cards, on the chip
+leaderboard, and in the tournament status banner. When they return, open
+**Players…**, select their name, and click **Resume** to return them to table
+scheduling immediately. Hold and resume actions save automatically and can be
+reversed with **Undo Last Action** (`Ctrl+Z`).
+
 ## Withdraw a player
 
 If someone needs to leave, click **Players…**, select their name, and click
@@ -191,7 +208,7 @@ you move the event to another computer.
 | Add a player in elimination setup | Enter in the name field |
 | Enter a chip player | Enter in the name field moves to chips; Enter in the chip field adds the player |
 | Remove selected players in setup | Delete while the player list has focus |
-| Undo the last action (result or withdrawal) | Ctrl+Z |
+| Undo the last action (result, hold, or withdrawal) | Ctrl+Z |
 | Save the tournament under another name | Ctrl+Shift+S |
 | Load a tournament from the main menu | Ctrl+O |
 | Leave a winner dialog without recording a result | Escape |

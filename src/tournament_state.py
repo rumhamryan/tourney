@@ -74,6 +74,7 @@ class TournamentState:
     table_labels: tuple[TableLabel, ...] = ()
     draw_locked: bool = False
     withdrawn: tuple[int, ...] = ()
+    on_hold: tuple[int, ...] = ()
 
 
 def _valid_number(value: int | None, maximum: int) -> bool:
@@ -152,7 +153,13 @@ def _ready(match: PreviewMatch, outcomes: dict[str, Outcome], draw: Draw) -> boo
     return True
 
 
-def _validate_active(item: MatchProgress, state: TournamentState, occupied: set[int]) -> None:
+def _validate_active(
+    item: MatchProgress, present: list[int], state: TournamentState, occupied: set[int]
+) -> None:
+    if any(player in state.withdrawn for player in present):
+        raise ValueError("Withdrawn players cannot occupy a table.")
+    if any(player in state.on_hold for player in present):
+        raise ValueError("Players on hold cannot occupy a table.")
     if (
         not _valid_number(item.table_number, state.table_count)
         or item.table_number in occupied
@@ -194,9 +201,7 @@ def resolved_outcomes(state: TournamentState) -> dict[str, Outcome]:
             _validate_forfeit(item, present, ready, state)
             outcomes[match.identifier] = (item.winner_index, None)
         elif item.status == "in_progress":
-            if any(player in state.withdrawn for player in present):
-                raise ValueError("Withdrawn players cannot occupy a table.")
-            _validate_active(item, state, occupied)
+            _validate_active(item, present, state, occupied)
         elif ready:
             if any(source.empty for source in match.slots):
                 outcomes[match.identifier] = (present[0] if present else None, None)
@@ -236,6 +241,16 @@ def validate_tournament(state: TournamentState) -> None:
     ):
         raise ValueError("Invalid withdrawn participant indices.")
     resolved_outcomes(state)
+    _validate_holds(state)
+
+
+def _validate_holds(state: TournamentState) -> None:
+    if len(set(state.on_hold)) != len(state.on_hold) or any(
+        type(index) is not int or not 0 <= index < len(state.draw.names) for index in state.on_hold
+    ):
+        raise ValueError("Invalid held participant indices.")
+    if state.on_hold and any(index not in eligible_players(state) for index in state.on_hold):
+        raise ValueError("Only eligible participants can be on hold.")
 
 
 def match_players(state: TournamentState, match_id: str) -> tuple[int | None, int | None]:
@@ -245,6 +260,13 @@ def match_players(state: TournamentState, match_id: str) -> tuple[int | None, in
         raise ValueError("Unknown match.")
     outcomes = resolved_outcomes(state)
     return _resolve(match.slots[0], outcomes), _resolve(match.slots[1], outcomes)
+
+
+def _players_available(
+    match: PreviewMatch, outcomes: dict[str, Outcome], on_hold: tuple[int, ...]
+) -> bool:
+    players = tuple(_resolve(source, outcomes) for source in match.slots)
+    return all(player is not None and player not in on_hold for player in players)
 
 
 def ready_matches(state: TournamentState) -> tuple[PreviewMatch, ...]:
@@ -257,7 +279,7 @@ def ready_matches(state: TournamentState) -> tuple[PreviewMatch, ...]:
         if progress.get(match.identifier, MatchProgress(match.identifier)).status == "pending"
         and match.identifier not in outcomes
         and _ready(match, outcomes, state.draw)
-        and all(_resolve(source, outcomes) is not None for source in match.slots)
+        and _players_available(match, outcomes, state.on_hold)
     )
 
 
@@ -273,7 +295,7 @@ def record_result(state: TournamentState, match_id: str, winner_index: int) -> T
     result = replace(
         state, progress=tuple(completed if item == active else item for item in state.progress)
     )
-    result = _settle_withdrawals(result)
+    result = _prune_hold(_settle_withdrawals(result))
     validate_tournament(result)
     return result
 
@@ -360,6 +382,46 @@ def _settle_withdrawals(state: TournamentState) -> TournamentState:
     return replace(state, progress=tuple(progress.values()))
 
 
+def _prune_hold(state: TournamentState) -> TournamentState:
+    if not state.on_hold:
+        return state
+    eligible = set(eligible_players(state))
+    return replace(state, on_hold=tuple(index for index in state.on_hold if index in eligible))
+
+
+def hold_player(state: TournamentState, player_index: int) -> TournamentState:
+    """Pause table assignments for one eligible participant, freeing any active table."""
+    validate_tournament(state)
+    if type(player_index) is not int or player_index not in eligible_players(state):
+        raise ValueError("Choose a participant who is still competing.")
+    if player_index in state.on_hold:
+        raise ValueError("This player is already on hold.")
+    progress = tuple(
+        item
+        for item in state.progress
+        if not (
+            item.status == "in_progress" and player_index in match_players(state, item.match_id)
+        )
+    )
+    updated = replace(
+        state, on_hold=(*state.on_hold, player_index), progress=progress, draw_locked=True
+    )
+    validate_tournament(updated)
+    return updated
+
+
+def resume_player(state: TournamentState, player_index: int) -> TournamentState:
+    """Return a held participant to automatic table scheduling."""
+    validate_tournament(state)
+    if type(player_index) is not int or player_index not in state.on_hold:
+        raise ValueError("Choose a participant who is currently on hold.")
+    updated = replace(
+        state, on_hold=tuple(index for index in state.on_hold if index != player_index)
+    )
+    validate_tournament(updated)
+    return updated
+
+
 def withdraw_player(state: TournamentState, player_index: int) -> TournamentState:
     """Withdraw one eligible participant and resolve resulting forfeits atomically."""
     validate_tournament(state)
@@ -380,6 +442,6 @@ def withdraw_player(state: TournamentState, player_index: int) -> TournamentStat
         progress=tuple(progress),
         draw_locked=True,
     )
-    updated = _settle_withdrawals(updated)
+    updated = _prune_hold(_settle_withdrawals(updated))
     validate_tournament(updated)
     return updated

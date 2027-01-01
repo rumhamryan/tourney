@@ -16,10 +16,29 @@ def test_version_one_chip_snapshot_loads_with_defaults() -> None:
     for player in payload["players"]:
         del player["withdrawn_round"]
         del player["forfeited_chips"]
+        del player["on_hold"]
     for round_ in payload["rounds"]:
         for match in round_["matches"]:
             del match["disposition"]
     assert loads_tournament(json.dumps(payload)) == state
+
+
+def test_version_two_chip_snapshot_loads_and_rejects_on_hold() -> None:
+    state = start_tournament(["A", "B", "C"], [3] * 3, 1)
+    payload = json.loads(dumps_tournament(state))
+    payload["schema_version"] = 2
+    with pytest.raises(ValueError):
+        loads_tournament(json.dumps(payload))
+    for player in payload["players"]:
+        del player["on_hold"]
+    assert loads_tournament(json.dumps(payload)) == state
+
+
+def test_chip_hold_snapshot_round_trips() -> None:
+    from chip_tournament import hold_player
+
+    state = hold_player(start_tournament(["A", "B", "C", "D"], [3] * 4, 1), 0)
+    assert loads_tournament(dumps_tournament(state)) == state
 
 
 def test_chip_withdrawal_snapshot_preserves_forfeited_chips() -> None:

@@ -115,9 +115,78 @@ def test_version_one_document_loads_with_result_history() -> None:
     for snapshot in [payload["current"], *(r["before"] for r in payload["history"])]:
         snapshot["schema_version"] = 1
         del snapshot["withdrawn"]
+        del snapshot["on_hold"]
     for record in payload["history"]:
         del record["action"]
     assert loads_document(json.dumps(payload)) == document
+
+
+def test_version_two_document_loads_and_rejects_hold_action() -> None:
+    from tournament_file import append_withdrawal
+    from tournament_state import withdraw_player
+
+    original = bracket_document()
+    assert isinstance(original.state, TournamentState)
+    updated = schedule_tables(withdraw_player(original.state, 0)).state
+    document = append_withdrawal(original, 0, updated)
+    payload = json.loads(dumps_document(document))
+    payload["schema_version"] = 2
+    for snapshot in [payload["current"], *(r["before"] for r in payload["history"])]:
+        snapshot["schema_version"] = 2
+        del snapshot["on_hold"]
+    assert loads_document(json.dumps(payload)) == document
+    payload["history"][0]["action"] = "hold"
+    with pytest.raises(ValueError, match="Unknown history action"):
+        loads_document(json.dumps(payload))
+
+
+@pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination", "Chip Tournament"])
+def test_hold_and_resume_reload_and_undo_across_formats(format_: str) -> None:
+    from chip_tournament import hold_player as chip_hold
+    from chip_tournament import resume_player as chip_resume
+    from tournament_file import append_hold
+    from tournament_state import hold_player, resume_player
+
+    if format_ == "Chip Tournament":
+        chip_start = start_tournament(["A", "B", "C", "D"], [3] * 4, 1)
+        original = TournamentDocument(chip_start)
+        target = chip_start.rounds[0].matches[0].players[0]
+        held_state: TournamentSnapshot = chip_hold(chip_start, target)
+    else:
+        draw = build_preview(["A", "B", "C", "D"], format_)
+        start = schedule_tables(TournamentState(draw, draw.names, 1)).state
+        original = TournamentDocument(start)
+        active = next(item for item in start.progress if item.status == "in_progress")
+        player = match_players(start, active.match_id)[0]
+        assert player is not None
+        target = player
+        held_state = schedule_tables(hold_player(start, target)).state
+    held = append_hold(original, target, True, held_state)
+    assert loads_document(dumps_document(held)) == held
+
+    if isinstance(held_state, TournamentState):
+        resumed_state: TournamentSnapshot = schedule_tables(resume_player(held_state, target)).state
+    else:
+        resumed_state = chip_resume(held_state, target)
+    resumed = append_hold(held, target, False, resumed_state)
+    with patch("chip_tournament.shuffle", side_effect=AssertionError("redraw")):
+        reloaded = loads_document(dumps_document(resumed))
+        assert reloaded == resumed
+        assert undo_result(reloaded) == held
+        assert undo_result(undo_result(reloaded)) == original
+
+
+def test_corrupt_hold_document_is_rejected() -> None:
+    from chip_tournament import hold_player
+    from tournament_file import append_hold
+
+    state = start_tournament(["A", "B", "C", "D"], [3] * 4, 1)
+    target = state.rounds[0].matches[0].players[0]
+    document = append_hold(TournamentDocument(state), target, True, hold_player(state, target))
+    payload = json.loads(dumps_document(document))
+    payload["history"] = []
+    with pytest.raises(ValueError):
+        loads_document(json.dumps(payload))
 
 
 @pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])

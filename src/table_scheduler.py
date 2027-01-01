@@ -101,8 +101,13 @@ class _CpSchedule:
         self, active: tuple[str, ...], ready: tuple[str, ...], capacity: int
     ) -> None:
         self.model.add_cumulative(self.intervals, self.demands, capacity)
-        for identifier in active:
-            self.model.add(self.starts[identifier] == 0)
+        active_set = set(active)
+        ready_set = set(ready)
+        for identifier, start in self.starts.items():
+            if identifier in active_set:
+                self.model.add(start == 0)
+            elif identifier not in ready_set:
+                self.model.add(start >= 1)
         immediate: list[cp_model.IntVar] = []
         for identifier in ready:
             starts_now = self.model.new_bool_var(f"now_{identifier}")

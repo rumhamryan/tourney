@@ -351,3 +351,54 @@ def test_timer_waits_for_table_and_completed_time_survives_dispatch() -> None:
     assert completed.finished_at_ms == finished
     assert dispatched.started_at_ms == finished
     assert dispatched.finished_at_ms is None
+
+
+def test_hold_active_chip_player_frees_table_and_dispatches_waiting_match() -> None:
+    from chip_tournament import hold_player, resume_player
+
+    state = start_tournament(["A", "B", "C", "D"], [2] * 4, 1)
+    first, second = state.rounds[0].matches
+    assert first.table_number == 1 and second.table_number is None
+    held_player = first.players[0]
+
+    held = hold_player(state, held_player)
+    paused, active = held.rounds[0].matches
+    assert held.players[held_player].on_hold is True
+    assert paused.table_number is None and paused.started_at_ms is None
+    assert active.table_number == 1
+
+    # Finishing the active match keeps the held match off the table until resumed.
+    after_result = record_result(held, active.identifier, active.players[0])
+    assert after_result.rounds[0].matches[0].table_number is None
+    assert len(after_result.rounds) == 1
+
+    resumed = resume_player(after_result, held_player)
+    assert resumed.players[held_player].on_hold is False
+    assert resumed.rounds[0].matches[0].table_number == 1
+
+
+def test_chip_hold_validation_and_pruning_on_withdrawal() -> None:
+    from chip_tournament import hold_player, resume_player, withdraw_player
+
+    state = start_tournament(["A", "B", "C", "D"], [2] * 4, 1)
+    waiting_player = state.rounds[0].matches[1].players[0]
+    held = hold_player(state, waiting_player)
+    with pytest.raises(ValueError, match="already on hold"):
+        hold_player(held, waiting_player)
+    with pytest.raises(ValueError, match="currently on hold"):
+        resume_player(state, waiting_player)
+    with pytest.raises(ValueError, match="cannot occupy a table"):
+        bad_matches = (
+            held.rounds[0].matches[0],
+            replace(held.rounds[0].matches[1], table_number=2),
+        )
+        validate_tournament(
+            replace(
+                held,
+                table_count=2,
+                rounds=(replace(held.rounds[0], matches=bad_matches),),
+            )
+        )
+    withdrawn = withdraw_player(held, waiting_player)
+    assert withdrawn.players[waiting_player].on_hold is False
+    assert withdrawn.players[waiting_player].withdrawn_round == 1

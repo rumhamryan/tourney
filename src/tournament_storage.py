@@ -10,7 +10,8 @@ from typing import Any
 from bracket_preview import Draw, PreviewMatch, Source
 from tournament_state import MatchProgress, TableLabel, TournamentState, validate_tournament
 
-_SCHEMA_VERSION = 2
+_V2_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 _MATCH_SLOTS = 2
 
 
@@ -122,6 +123,18 @@ def dumps_tournament(state: TournamentState) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
 
 
+def _upgrade_legacy(value: dict[str, Any], version: int) -> dict[str, Any]:
+    if version == 1:
+        if "withdrawn" in value or "on_hold" in value:
+            raise ValueError("Unsupported version 1 field.")
+        return {**value, "withdrawn": [], "on_hold": []}
+    if version == _V2_SCHEMA_VERSION:
+        if "on_hold" in value:
+            raise ValueError("Unsupported version 2 hold field.")
+        return {**value, "on_hold": []}
+    return value
+
+
 def loads_tournament(contents: str) -> TournamentState:
     """Restore an exact snapshot, rejecting malformed or unsupported files.
 
@@ -136,13 +149,11 @@ def loads_tournament(contents: str) -> TournamentState:
         raise ValueError("This is not a valid tournament JSON file.") from error
     if not isinstance(value, dict) or _integer(value.get("schema_version")) not in {
         1,
+        _V2_SCHEMA_VERSION,
         _SCHEMA_VERSION,
     }:
         raise ValueError("Unsupported tournament file version.")
-    if value["schema_version"] == 1:
-        if "withdrawn" in value:
-            raise ValueError("Unsupported version 1 withdrawal field.")
-        value = {**value, "withdrawn": []}
+    value = _upgrade_legacy(value, _integer(value["schema_version"]))
     item = _object(
         value,
         {
@@ -154,6 +165,7 @@ def loads_tournament(contents: str) -> TournamentState:
             "table_labels",
             "draw_locked",
             "withdrawn",
+            "on_hold",
         },
     )
     state = TournamentState(
@@ -164,6 +176,7 @@ def loads_tournament(contents: str) -> TournamentState:
         tuple(_table_label(table) for table in _list(item["table_labels"])),
         _boolean(item["draw_locked"]),
         tuple(_integer(index) for index in _list(item["withdrawn"])),
+        tuple(_integer(index) for index in _list(item["on_hold"])),
     )
     validate_tournament(state)
     return state
