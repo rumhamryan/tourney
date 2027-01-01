@@ -70,6 +70,7 @@ def test_malformed_files_are_rejected(contents: str) -> None:
         ("players", "AB"),
         ("rounds", []),
         ("table_count", 0),
+        ("table_count", 31),
         ("table_count", True),
     ],
 )

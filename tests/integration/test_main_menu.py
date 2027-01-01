@@ -364,7 +364,7 @@ def test_chip_leaderboard_and_match_grid_fit_resized_window(
     menu: MainMenu, chip_entry: PlayerEntry, width: int, height: int
 ) -> None:
     menu.resize(width, height)
-    _start_chip_players(chip_entry, [3] * _PLAYER_LIMIT, 32)
+    _start_chip_players(chip_entry, [3] * _PLAYER_LIMIT, 30)
     view = menu.chip_view
     assert menu.width() == width and menu.height() == height
     matchup_pane = view.splitter.widget(1)
@@ -1745,6 +1745,15 @@ def test_table_count_cannot_be_zero_or_negative(entry: PlayerEntry, value: int) 
     assert entry.table_count() == 1
 
 
+def test_table_count_is_capped_at_thirty(entry: PlayerEntry) -> None:
+    max_tables = 30
+    assert entry.table_count_input.maximum() == max_tables
+    entry.table_count_input.setValue(max_tables + 1)
+    QTest.keyClick(entry.table_count_input, Qt.Key.Key_Up)
+
+    assert entry.table_count() == max_tables
+
+
 @pytest.mark.parametrize("text", ["0", "-2", "abc", "1.5", ""])
 def test_invalid_table_input_keeps_a_positive_whole_number(entry: PlayerEntry, text: str) -> None:
     entry.table_count_input.setFocus()
@@ -2441,8 +2450,11 @@ def test_window_closes_from_preview(menu: MainMenu, entry: PlayerEntry) -> None:
 
 
 def test_preview_rejects_invalid_table_count_without_replacing_draw(menu: MainMenu) -> None:
+    draw = build_preview(["Alice", "Bob"], "Single Elimination")
     with pytest.raises(ValueError, match="At least one table"):
-        menu.bracket_view.show_draw(build_preview(["Alice", "Bob"], "Single Elimination"), 0)
+        menu.bracket_view.show_draw(draw, 0)
+    with pytest.raises(ValueError, match="At most 30 tables"):
+        menu.bracket_view.show_draw(draw, 31)
 
     assert menu.bracket_view.draw is None
 
@@ -2463,7 +2475,7 @@ def saved_state() -> TournamentState:
     )
 
 
-@pytest.mark.parametrize("table_number", [2, 2147483647])
+@pytest.mark.parametrize("table_number", [2, 30])
 @pytest.mark.parametrize("background", ["#ffffff", "#202020"])
 def test_active_match_shows_green_table_number_inside_header(
     menu: MainMenu, table_number: int, background: str
@@ -2848,6 +2860,7 @@ def test_loaded_double_final_uses_player_ids_for_reset_note(
         ("Single Elimination", ["Alice"], 1),
         ("Single Elimination", ["Alice", " "], 1),
         ("Single Elimination", ["Alice", "Bob"], 0),
+        ("Single Elimination", ["Alice", "Bob"], 31),
     ],
 )
 def test_restore_setup_validates_before_changing_inputs(

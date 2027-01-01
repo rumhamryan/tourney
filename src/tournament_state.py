@@ -6,7 +6,7 @@ from time import time_ns
 
 from bracket_preview import Draw, PreviewMatch, Source, build_preview
 
-_MAX_TABLES = 2**31 - 1
+_MAX_TABLES = 30
 _MIN_PLAYERS = 2
 _MAX_PLAYERS = 64
 Outcome = tuple[int | None, int | None]
@@ -103,7 +103,7 @@ def _validate_draw(draw: Draw) -> None:
 
 def _validate_tables(state: TournamentState) -> None:
     if not _valid_number(state.table_count, _MAX_TABLES):
-        raise ValueError("The table count must be a positive whole number.")
+        raise ValueError(f"The table count must be a positive whole number up to {_MAX_TABLES}.")
     seen: set[int] = set()
     for table in state.table_labels:
         if not _valid_number(table.number, state.table_count) or table.number in seen:

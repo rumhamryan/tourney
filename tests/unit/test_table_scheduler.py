@@ -174,7 +174,7 @@ def test_nonoptimal_solver_status_uses_critical_path_fallback(status: str) -> No
 
 
 @pytest.mark.parametrize("tournament_format", ["Single Elimination", "Double Elimination"])
-@pytest.mark.parametrize("tables", [1, 6, 2147483647])
+@pytest.mark.parametrize("tables", [1, 6, 30])
 @pytest.mark.parametrize("count", [8, _LARGE_PLAYER_COUNT])
 def test_bracket_finishes_without_conflicts(
     tournament_format: str, tables: int, count: int, monkeypatch: pytest.MonkeyPatch

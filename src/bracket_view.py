@@ -36,6 +36,7 @@ from bracket_preview import Draw, PreviewMatch, Source, _display_match_id
 from bracket_recap import BracketRecapView
 from chip_recap import _winner_green
 from tournament_state import (
+    _MAX_TABLES,
     MatchProgress,
     Outcome,
     TournamentState,
@@ -442,6 +443,8 @@ class BracketView(QWidget):
         """Replace the preview while preserving its immutable setup snapshot."""
         if table_count < 1:
             raise ValueError("At least one table is required.")
+        if table_count > _MAX_TABLES:
+            raise ValueError(f"At most {_MAX_TABLES} tables are supported.")
         self.reset_zoom()
         self.tournament = None
         self.outcomes = {}

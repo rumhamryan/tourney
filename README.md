@@ -26,7 +26,7 @@ The app is unsigned, so Windows may show a warning when you download or open it.
 ## Set up your event
 
 1. Choose a format from the main menu.
-2. Set **Number of tables** to the number you have available. Tourney assigns
+2. Set **Number of tables** (1–30) to the number you have available. Tourney assigns
    matches to those tables automatically.
 3. Enter each player's name and click **Add**, or use **Import Players…** to
    load a list. You need **2–64 players**. For a chip tournament, also enter

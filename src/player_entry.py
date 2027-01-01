@@ -47,6 +47,7 @@ from ui_metrics import (
 
 _MAX_PLAYERS = 64
 _MIN_PLAYERS = 2
+_MAX_TABLES = 30
 _DEFAULT_IMPORT_CHIPS = 4
 
 
@@ -193,7 +194,7 @@ class PlayerEntry(QWidget):
         self._editing_item: QListWidgetItem | None = None
         self.format_label = QLabel()
         self.table_count_input = QSpinBox()
-        self.table_count_input.setRange(1, 2**31 - 1)
+        self.table_count_input.setRange(1, _MAX_TABLES)
         self.table_count_input.setKeyboardTracking(False)
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("Enter a player's name")

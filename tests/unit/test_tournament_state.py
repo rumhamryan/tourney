@@ -248,6 +248,7 @@ def test_double_final_allows_reset_only_after_losers_finalist_wins(winner: int) 
     [
         {"table_count": 0},
         {"table_count": True},
+        {"table_count": 31},
         {"table_count": 2**31},
         {"entry_names": ("Alice", "Bob")},
         {"draw_locked": 1},

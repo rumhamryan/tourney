@@ -14,7 +14,7 @@ MAX_CHIPS = 10
 
 _MIN_PLAYERS = 2
 _MAX_PLAYERS = 64
-_MAX_NUMBER = 2**31 - 1
+_MAX_TABLES = 30
 _MATCH_PLAYERS = 2
 _BYE_PLAYER = -1
 _REMATCH_PENALTY = 2
@@ -66,8 +66,8 @@ def _validate_players(state: ChipTournament) -> None:
         or not _MIN_PLAYERS <= len(state.players) <= _MAX_PLAYERS
     ):
         raise ValueError(f"A chip tournament needs {_MIN_PLAYERS}–{_MAX_PLAYERS} players.")
-    if not _number(state.table_count, _MAX_NUMBER, 1):
-        raise ValueError("The table count must be a positive whole number.")
+    if not _number(state.table_count, _MAX_TABLES, 1):
+        raise ValueError(f"The table count must be a positive whole number up to {_MAX_TABLES}.")
     for player in state.players:
         if not isinstance(player, ChipPlayer) or (
             not isinstance(player.name, str)

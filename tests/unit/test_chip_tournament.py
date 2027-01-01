@@ -92,7 +92,7 @@ def test_next_round_avoids_previous_opponents() -> None:
 
 @pytest.mark.parametrize("count", [3, 5, 7, 64])
 def test_rematches_are_avoided_across_byes_and_byes_stay_balanced(count: int) -> None:
-    state = start_tournament([str(index) for index in range(count)], [10] * count, count)
+    state = start_tournament([str(index) for index in range(count)], [10] * count, min(count, 30))
     previous: dict[int, int] = {}
     for _ in range(6):
         for match in state.rounds[-1].matches:
@@ -266,7 +266,7 @@ def test_odd_rounds_distribute_byes_fairly_without_chip_loss() -> None:
 
 
 @pytest.mark.parametrize("count", [2, 3, 5, 8, 64])
-@pytest.mark.parametrize("tables", [1, 6, 2147483647])
+@pytest.mark.parametrize("tables", [1, 6, 30])
 def test_tournament_finishes_without_player_or_table_conflicts(count: int, tables: int) -> None:
     state = start_tournament(["Same"] * count, [2] * count, tables)
     results = 0
@@ -304,7 +304,8 @@ def test_completed_result_cannot_be_changed() -> None:
 
 
 @pytest.mark.parametrize(
-    "counts, tables", [([0, 1], 1), ([11, 1], 1), ([True, 1], 1), ([1], 1), ([1, 1], 0)]
+    "counts, tables",
+    [([0, 1], 1), ([11, 1], 1), ([True, 1], 1), ([1], 1), ([1, 1], 0), ([1, 1], 31)],
 )
 def test_invalid_setup_is_rejected(counts: list[int], tables: int) -> None:
     with pytest.raises(ValueError):
