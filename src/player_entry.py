@@ -45,7 +45,7 @@ from ui_metrics import (
     PLAYER_ROW_HEIGHT,
 )
 
-_MAX_PLAYERS = 32
+_MAX_PLAYERS = 64
 _MIN_PLAYERS = 2
 _DEFAULT_IMPORT_CHIPS = 4
 
@@ -83,7 +83,7 @@ class _PlayerImport:
                 raise ValueError(f"Duplicate player name: {name}.")
             self._names.add(name)
             if len(self.players) >= _MAX_PLAYERS:
-                raise ValueError(f"32-player limit reached; skipped {name}.")
+                raise ValueError(f"{_MAX_PLAYERS}-player limit reached; skipped {name}.")
             self.players.append((name, chips))
         except ValueError as error:
             self.issues.append(f"Line {line_number}: {error}")
@@ -445,7 +445,9 @@ class PlayerEntry(QWidget):
             not isinstance(name, str) or not name.strip() or name != name.strip()
             for name in players
         ):
-            raise ValueError("Setup must contain 2–32 nonblank player names.")
+            raise ValueError(
+                f"Setup must contain {_MIN_PLAYERS}–{_MAX_PLAYERS} nonblank player names."
+            )
         if type(table_count) is not int or not 1 <= table_count <= self.table_count_input.maximum():
             raise ValueError("Invalid table count.")
         self.name_input.clear()
@@ -633,7 +635,9 @@ class PlayerEntry(QWidget):
         if editing:
             self.add_button.setToolTip("Save changes to the selected player.")
         elif at_limit:
-            self.add_button.setToolTip("32-player limit reached. Remove a player to add another.")
+            self.add_button.setToolTip(
+                f"{_MAX_PLAYERS}-player limit reached. Remove a player to add another."
+            )
         else:
             self.add_button.setToolTip("")
 
@@ -650,4 +654,6 @@ class PlayerEntry(QWidget):
         )
         self._update_start_button()
         if count == _MAX_PLAYERS:
-            self.feedback_label.setText("32-player limit reached. Remove a player to add another.")
+            self.feedback_label.setText(
+                f"{_MAX_PLAYERS}-player limit reached. Remove a player to add another."
+            )

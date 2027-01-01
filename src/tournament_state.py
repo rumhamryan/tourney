@@ -8,7 +8,7 @@ from bracket_preview import Draw, PreviewMatch, Source, build_preview
 
 _MAX_TABLES = 2**31 - 1
 _MIN_PLAYERS = 2
-_MAX_PLAYERS = 32
+_MAX_PLAYERS = 64
 Outcome = tuple[int | None, int | None]
 
 
@@ -84,7 +84,7 @@ def _validate_names(names: tuple[str, ...]) -> None:
     if not _MIN_PLAYERS <= len(names) <= _MAX_PLAYERS or any(
         not isinstance(name, str) or not name.strip() or name != name.strip() for name in names
     ):
-        raise ValueError("Players must contain 2–32 nonblank names.")
+        raise ValueError(f"Players must contain {_MIN_PLAYERS}–{_MAX_PLAYERS} nonblank names.")
 
 
 def _validate_draw(draw: Draw) -> None:

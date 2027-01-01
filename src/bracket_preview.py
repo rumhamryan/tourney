@@ -117,7 +117,7 @@ def _losers_finalist(winners: list[list[PreviewMatch]], matches: list[PreviewMat
 
 
 def build_preview(names: Sequence[str], tournament_format: str) -> Draw:
-    """Build a 2–32-player draw in input order, including a conditional reset.
+    """Build a 2–64-player draw in input order, including a conditional reset.
 
     Automatic bye outcomes are propagated into later slots. Losers enter
     the opposite lower-bracket grouping to avoid immediate rematches.

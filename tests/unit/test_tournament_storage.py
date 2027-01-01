@@ -69,7 +69,7 @@ def test_withdrawn_bracket_snapshot_round_trips(state: TournamentState) -> None:
     assert loads_tournament(dumps_tournament(updated)) == updated
 
 
-@pytest.mark.parametrize("count", range(2, 33))
+@pytest.mark.parametrize("count", range(2, 65))
 @pytest.mark.parametrize("tournament_format", ["Single Elimination", "Double Elimination"])
 def test_round_trip_before_play_for_all_sizes(count: int, tournament_format: str) -> None:
     draw = build_preview([f"Player {i}" for i in range(count)], tournament_format)
@@ -189,7 +189,7 @@ def _snapshots(draw: Draw, lower_wins: bool) -> Iterator[TournamentState]:
         yield TournamentState(draw, draw.names, 2, tuple(progress), draw_locked=True)
 
 
-@pytest.mark.parametrize("count", [2, 3, 5, 8, 32])
+@pytest.mark.parametrize("count", [2, 3, 5, 8, 64])
 @pytest.mark.parametrize(
     "tournament_format, lower_wins",
     [("Single Elimination", False), ("Double Elimination", False), ("Double Elimination", True)],

@@ -4,16 +4,16 @@ import random
 from collections.abc import Sequence
 
 _MIN_PLAYERS = 2
-_MAX_PLAYERS = 32
+_MAX_PLAYERS = 64
 
 
 def _validate_player_count(names: Sequence[str]) -> None:
     if not _MIN_PLAYERS <= len(names) <= _MAX_PLAYERS:
-        raise ValueError("A bracket requires between 2 and 32 players.")
+        raise ValueError(f"A bracket requires between {_MIN_PLAYERS} and {_MAX_PLAYERS} players.")
 
 
 def shuffle_names(names: Sequence[str]) -> list[str]:
-    """Return a shuffled copy of 2–32 names without changing the input."""
+    """Return a shuffled copy of 2–64 names without changing the input."""
     _validate_player_count(names)
     shuffled = list(names)
     random.shuffle(shuffled)

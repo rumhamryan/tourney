@@ -90,7 +90,7 @@ def test_next_round_avoids_previous_opponents() -> None:
     assert all(frozenset(match.players) not in original for match in state.rounds[-1].matches)
 
 
-@pytest.mark.parametrize("count", [3, 5, 7, 32])
+@pytest.mark.parametrize("count", [3, 5, 7, 64])
 def test_rematches_are_avoided_across_byes_and_byes_stay_balanced(count: int) -> None:
     state = start_tournament([str(index) for index in range(count)], [10] * count, count)
     previous: dict[int, int] = {}
@@ -265,7 +265,7 @@ def test_odd_rounds_distribute_byes_fairly_without_chip_loss() -> None:
     assert sum(player.chips for player in state.players) == 3 * starting_chips - completed
 
 
-@pytest.mark.parametrize("count", [2, 3, 5, 8, 32])
+@pytest.mark.parametrize("count", [2, 3, 5, 8, 64])
 @pytest.mark.parametrize("tables", [1, 6, 2147483647])
 def test_tournament_finishes_without_player_or_table_conflicts(count: int, tables: int) -> None:
     state = start_tournament(["Same"] * count, [2] * count, tables)

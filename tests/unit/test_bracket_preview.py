@@ -21,7 +21,7 @@ def test_eight_player_double_elimination_routes_losers_and_finals() -> None:
     assert matches["RESET"].conditional
 
 
-@pytest.mark.parametrize("player_count", range(2, 33))
+@pytest.mark.parametrize("player_count", range(2, 65))
 @pytest.mark.parametrize("tournament_format", ["Single Elimination", "Double Elimination"])
 def test_draw_preserves_players_and_has_only_backward_references(
     player_count: int, tournament_format: str
@@ -80,7 +80,7 @@ def _play_draw(draw: Draw, lower_finalist_wins: bool) -> tuple[Counter[int], int
     return losses, played
 
 
-@pytest.mark.parametrize("player_count", range(2, 33))
+@pytest.mark.parametrize("player_count", range(2, 65))
 @pytest.mark.parametrize("lower_finalist_wins", [False, True])
 def test_double_draw_eliminates_everyone_after_two_losses(
     player_count: int, lower_finalist_wins: bool
@@ -96,9 +96,9 @@ def test_double_draw_eliminates_everyone_after_two_losses(
     assert played == 2 * player_count - 2 + int(lower_finalist_wins)
 
 
-@pytest.mark.parametrize("player_count", [0, 1, 33])
+@pytest.mark.parametrize("player_count", [0, 1, 65])
 def test_preview_rejects_invalid_player_counts(player_count: int) -> None:
-    with pytest.raises(ValueError, match="between 2 and 32"):
+    with pytest.raises(ValueError, match="between 2 and 64"):
         build_preview(["Player"] * player_count, "Single Elimination")
 
 
@@ -112,7 +112,7 @@ def test_duplicate_names_keep_distinct_player_slots() -> None:
     assert draw.matches[0].slots == (Source(player_index=0), Source(player_index=1))
 
 
-@pytest.mark.parametrize("player_count", range(2, 33))
+@pytest.mark.parametrize("player_count", range(2, 65))
 def test_single_draw_has_one_loss_per_eliminated_player(player_count: int) -> None:
     draw = build_preview([f"Player {index}" for index in range(player_count)], "Single Elimination")
     losses, played = _play_draw(draw, False)

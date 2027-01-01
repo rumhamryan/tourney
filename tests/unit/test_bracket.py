@@ -28,7 +28,7 @@ def test_shuffle_names_shuffles_the_copy() -> None:
     assert names == ["Alice", "Bob", "Carol"]
 
 
-@pytest.mark.parametrize("player_count", [2, 4, 8, 16, 32])
+@pytest.mark.parametrize("player_count", [2, 4, 8, 16, 32, 64])
 def test_create_bracket_pairs_names_in_order(player_count: int) -> None:
     names = [f"Player {index}" for index in range(player_count)]
 
@@ -53,7 +53,7 @@ def test_create_bracket_with_five_players() -> None:
     ]
 
 
-@pytest.mark.parametrize("player_count", range(2, 33))
+@pytest.mark.parametrize("player_count", range(2, 65))
 def test_create_bracket_preserves_players_and_fills_opening_round(player_count: int) -> None:
     names = [f"Player {index}" for index in range(player_count)]
     original = names.copy()
@@ -68,12 +68,12 @@ def test_create_bracket_preserves_players_and_fills_opening_round(player_count: 
     assert names == original
 
 
-@pytest.mark.parametrize("player_count", [0, 1, 33])
+@pytest.mark.parametrize("player_count", [0, 1, 65])
 @pytest.mark.parametrize("function", [shuffle_names, create_bracket])
 def test_functions_reject_invalid_player_counts(
     function: Callable[[Sequence[str]], object], player_count: int
 ) -> None:
     names = [f"Player {index}" for index in range(player_count)]
 
-    with pytest.raises(ValueError, match="between 2 and 32 players"):
+    with pytest.raises(ValueError, match="between 2 and 64 players"):
         function(names)

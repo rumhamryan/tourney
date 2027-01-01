@@ -192,7 +192,7 @@ def test_ready_matches_rejects_invalid_progress(state: TournamentState) -> None:
         ready_matches(invalid)
 
 
-@pytest.mark.parametrize("count", range(2, 33))
+@pytest.mark.parametrize("count", range(2, 65))
 @pytest.mark.parametrize("tournament_format", ["Single Elimination", "Double Elimination"])
 def test_valid_new_tournament(count: int, tournament_format: str) -> None:
     draw = build_preview([f"Player {i}" for i in range(count)], tournament_format)

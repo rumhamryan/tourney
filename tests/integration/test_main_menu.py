@@ -31,7 +31,7 @@ from tournament_state import MatchProgress, TableLabel, TournamentState, match_p
 from tournament_storage import save_tournament
 from ui_metrics import REFERENCE_WIDTH
 
-_PLAYER_LIMIT = 32
+_PLAYER_LIMIT = 64
 
 
 @pytest.fixture(scope="session")
@@ -364,7 +364,7 @@ def test_chip_leaderboard_and_match_grid_fit_resized_window(
     menu: MainMenu, chip_entry: PlayerEntry, width: int, height: int
 ) -> None:
     menu.resize(width, height)
-    _start_chip_players(chip_entry, [3] * 32, 16)
+    _start_chip_players(chip_entry, [3] * _PLAYER_LIMIT, 32)
     view = menu.chip_view
     assert menu.width() == width and menu.height() == height
     matchup_pane = view.splitter.widget(1)
@@ -902,7 +902,7 @@ def test_main_shows_menu_and_returns_event_loop_exit_code() -> None:
 def test_player_entry_opens_empty_with_name_field_focused(entry: PlayerEntry) -> None:
     assert entry.name_input.hasFocus()
     assert entry.player_names() == []
-    assert entry.count_label.text() == "Players: 0 / 32"
+    assert entry.count_label.text() == "Players: 0 / 64"
     assert entry.add_button.isEnabled()
     assert not entry.remove_button.isEnabled()
 
@@ -1028,7 +1028,7 @@ def test_import_reports_all_rows_and_duplicates_after_capacity(
 ) -> None:
     path = tmp_path / "players.csv"
     contents = "name,chips\n,4\nInvalid,0\nExtra,4,unexpected\n"
-    contents += "\n".join(f"Player{i},4" for i in range(32))
+    contents += "\n".join(f"Player{i},4" for i in range(_PLAYER_LIMIT))
     contents += "\nPlayer0,8\nOverflow,4\nOverflow,5\n"
     path.write_text(contents, encoding="utf-8")
     reports: list[tuple[str, str]] = []
@@ -1047,15 +1047,15 @@ def test_import_reports_all_rows_and_duplicates_after_capacity(
     assert entry.player_chip_counts() == [4] * _PLAYER_LIMIT
     assert len(reports) == 1
     summary, details = reports[0]
-    assert summary == "Imported 32 players. Skipped 6 lines."
+    assert summary == "Imported 64 players. Skipped 6 lines."
     assert entry.feedback_label.text() == summary
     assert details.splitlines() == [
         "Line 2: Player names cannot be blank.",
         "Line 3: Chips must be a whole number between 1 and 10.",
         "Line 4: Use name or name,chips, with no extra columns.",
-        "Line 37: Duplicate player name: Player0.",
-        "Line 38: 32-player limit reached; skipped Overflow.",
-        "Line 39: Duplicate player name: Overflow.",
+        "Line 69: Duplicate player name: Player0.",
+        "Line 70: 64-player limit reached; skipped Overflow.",
+        "Line 71: Duplicate player name: Overflow.",
     ]
 
 
@@ -1114,7 +1114,9 @@ def test_import_file_errors_and_cancel_preserve_setup(
 def test_import_replaces_full_roster_and_clears_chip_edit(
     chip_entry: PlayerEntry, tmp_path: Path
 ) -> None:
-    chip_entry.restore_chip_setup([f"Player {i}" for i in range(32)], [3] * 32, 1)
+    chip_entry.restore_chip_setup(
+        [f"Player {i}" for i in range(_PLAYER_LIMIT)], [3] * _PLAYER_LIMIT, 1
+    )
     item = chip_entry.player_list.item(0)
     assert item is not None
     chip_entry.player_list.itemClicked.emit(item)
@@ -1134,7 +1136,7 @@ def test_import_replaces_full_roster_and_clears_chip_edit(
 @pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space])
 def test_import_button_keyboard_activation(entry: PlayerEntry, tmp_path: Path, key: Qt.Key) -> None:
     path = tmp_path / "players.csv"
-    path.write_text("\n".join(f"Player {i}" for i in range(32)), encoding="utf-8")
+    path.write_text("\n".join(f"Player {i}" for i in range(_PLAYER_LIMIT)), encoding="utf-8")
     entry.import_button.setFocus()
     with patch("player_entry.QFileDialog.getOpenFileName", return_value=(str(path), "")):
         QTest.keyClick(entry.import_button, key)
@@ -1317,7 +1319,7 @@ def test_add_button_adds_trimmed_name(entry: PlayerEntry) -> None:
     QTest.mouseClick(entry.add_button, Qt.MouseButton.LeftButton)
 
     assert entry.player_names() == ["Alice Smith"]
-    assert entry.count_label.text() == "Players: 1 / 32"
+    assert entry.count_label.text() == "Players: 1 / 64"
     assert entry.name_input.text() == ""
     assert entry.name_input.hasFocus()
     assert entry.feedback_label.text() == ""
@@ -1348,7 +1350,7 @@ def test_blank_names_are_rejected(entry: PlayerEntry, name: str) -> None:
     entry.add_button.click()
 
     assert entry.player_names() == []
-    assert entry.count_label.text() == "Players: 0 / 32"
+    assert entry.count_label.text() == "Players: 0 / 64"
     assert entry.feedback_label.text() == "Enter a player name."
     assert entry.name_input.hasFocus()
 
@@ -1385,7 +1387,7 @@ def test_duplicate_player_names_are_rejected(
         QTest.keyClick(field, Qt.Key.Key_Return)
     assert entry.player_names() == ["José 李", "Bob"]
     assert entry.player_chip_counts() == original_counts
-    assert entry.count_label.text() == "Players: 2 / 32"
+    assert entry.count_label.text() == "Players: 2 / 64"
     assert entry.name_input.text() == name
     assert entry.chip_count_input.text() == "7"
     assert entry.feedback_label.text() == "A player with this name already exists."
@@ -1440,9 +1442,9 @@ def test_player_limit_cannot_be_bypassed_with_enter(entry: PlayerEntry) -> None:
     QTest.keyClick(entry.name_input, Qt.Key.Key_Return)
 
     assert entry.player_names() == names
-    assert entry.count_label.text() == "Players: 32 / 32"
+    assert entry.count_label.text() == "Players: 64 / 64"
     assert not entry.add_button.isEnabled()
-    assert "32-player limit" in entry.feedback_label.text()
+    assert "64-player limit" in entry.feedback_label.text()
     assert entry.name_input.text() == "Extra player"
 
 
@@ -1454,7 +1456,7 @@ def test_remove_selected_preserves_other_players(entry: PlayerEntry) -> None:
     QTest.mouseClick(entry.remove_button, Qt.MouseButton.LeftButton)
 
     assert entry.player_names() == ["Alice", "Carol"]
-    assert entry.count_label.text() == "Players: 2 / 32"
+    assert entry.count_label.text() == "Players: 2 / 64"
 
 
 def test_delete_key_removes_only_selected_player(entry: PlayerEntry) -> None:
@@ -1484,7 +1486,7 @@ def test_removing_last_player_restores_empty_controls(entry: PlayerEntry) -> Non
     entry.remove_button.click()
 
     assert entry.player_names() == []
-    assert entry.count_label.text() == "Players: 0 / 32"
+    assert entry.count_label.text() == "Players: 0 / 64"
     assert not entry.remove_button.isEnabled()
 
 
@@ -1840,7 +1842,7 @@ def test_double_preview_shows_both_sides_and_conditional_reset(
     assert "If losers' finalist wins F1" in texts
 
 
-@pytest.mark.parametrize("player_count", [2, 3, 5, 8, 32])
+@pytest.mark.parametrize("player_count", [2, 3, 5, 8, 64])
 def test_started_bracket_returns_to_menu_without_losing_setup_inputs(
     menu: MainMenu, entry: PlayerEntry, player_count: int
 ) -> None:
@@ -1898,7 +1900,7 @@ def _show_heading_preview(menu: MainMenu, format_: str, count: int = 32) -> Brac
 
 
 @pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
-@pytest.mark.parametrize("count", [2, 32])
+@pytest.mark.parametrize("count", [2, 64])
 def test_section_and_round_headings_only_render_in_pinned_header(
     menu: MainMenu, format_: str, count: int
 ) -> None:
@@ -2019,7 +2021,7 @@ def test_final_headings_stay_over_each_final_at_every_zoom(menu: MainMenu, perce
             assert title.geometry().center().x() == pytest.approx(expected, abs=1)
 
 
-@pytest.mark.parametrize("count", [2, 8, 32])
+@pytest.mark.parametrize("count", [2, 8, 64])
 def test_double_finals_share_one_row_with_one_straight_connector(
     menu: MainMenu, count: int
 ) -> None:
@@ -2363,7 +2365,7 @@ def test_setup_button_tooltips_reflect_state(menu: MainMenu, chip_entry: PlayerE
     assert "Save changes" in chip_entry.add_button.toolTip()
 
     chip_entry.restore_chip_setup([f"P{i}" for i in range(_PLAYER_LIMIT)], [3] * _PLAYER_LIMIT, 2)
-    assert "32-player limit" in chip_entry.add_button.toolTip()
+    assert "64-player limit" in chip_entry.add_button.toolTip()
 
 
 def test_tournament_action_button_tooltips(
@@ -2653,7 +2655,7 @@ def test_unstarted_legacy_draw_remains_viewing_only(menu: MainMenu, tmp_path: Pa
     assert menu.player_entry.player_names() == list(state.entry_names)
     assert menu.player_entry.format_label.text() == state.draw.tournament_format
     assert menu.single_button.hasFocus()
-    assert menu.player_entry.count_label.text() == "Players: 3 / 32"
+    assert menu.player_entry.count_label.text() == "Players: 3 / 64"
     assert menu.player_entry.start_button.isEnabled()
 
 
@@ -2905,7 +2907,7 @@ def test_full_hd_controls_are_readable_and_menu_is_centered(
         assert widget.height() >= minimum_button_height
 
 
-@pytest.mark.parametrize("player_count", [2, 8, 32])
+@pytest.mark.parametrize("player_count", [2, 8, 64])
 @pytest.mark.parametrize("tournament_format", ["Single Elimination", "Double Elimination"])
 def test_full_hd_bracket_text_fits_inside_chip_sized_match_boxes(
     menu: MainMenu,

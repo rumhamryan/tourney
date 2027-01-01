@@ -2,7 +2,7 @@
 
 Run a tournament without keeping a paper bracket or working out who plays next.
 Tourney tracks players, assigns matches to tables, records winners, and saves
-your progress as you go. It supports **2–32 players** in single elimination,
+your progress as you go. It supports **2–64 players** in single elimination,
 double elimination, or a chip tournament.
 
 ## Open the app
@@ -29,7 +29,7 @@ The app is unsigned, so Windows may show a warning when you download or open it.
 2. Set **Number of tables** to the number you have available. Tourney assigns
    matches to those tables automatically.
 3. Enter each player's name and click **Add**, or use **Import Players…** to
-   load a list. You need **2–32 players**. For a chip tournament, also enter
+   load a list. You need **2–64 players**. For a chip tournament, also enter
    each player's starting chip count, from **1 to 10**.
 4. Review the list and click **Start**. Choose where to save the tournament's
    `.json` file, then begin play.
@@ -81,7 +81,7 @@ or `.csv` extension.
 
 The import result reports how many players were added and which lines were
 skipped. Duplicate names, blank names, invalid chip counts, extra columns, and
-players beyond the 32-player limit are skipped while usable players are imported.
+players beyond the 64-player limit are skipped while usable players are imported.
 Review the result and the player list before starting.
 
 An unreadable file, unsupported encoding, broken CSV quoting, or a file with no

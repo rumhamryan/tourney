@@ -15,15 +15,17 @@ from tournament_state import (
     validate_tournament,
 )
 
-_LARGE_PLAYER_COUNT = 32
+_LARGE_PLAYER_COUNT = 64
 _CONFLICT_CHECK_SOLVER_LIMIT = 0.01
 
 
 @pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
-@pytest.mark.parametrize("count", [3, 5, 8, 17, 32])
+@pytest.mark.parametrize("count", [3, 5, 8, 17, _LARGE_PLAYER_COUNT])
 def test_withdrawals_allow_tournament_to_finish_without_rescheduling_players(
-    count: int, format_: str
+    count: int, format_: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    if count == _LARGE_PLAYER_COUNT:
+        monkeypatch.setattr("table_scheduler._SOLVER_TIME_LIMIT", _CONFLICT_CHECK_SOLVER_LIMIT)
     from tournament_state import (
         champion_index,
         eligible_players,

@@ -13,7 +13,7 @@ from tournament_state import _validate_timing
 MAX_CHIPS = 10
 
 _MIN_PLAYERS = 2
-_MAX_PLAYERS = 32
+_MAX_PLAYERS = 64
 _MAX_NUMBER = 2**31 - 1
 _MATCH_PLAYERS = 2
 _BYE_PLAYER = -1
@@ -65,7 +65,7 @@ def _validate_players(state: ChipTournament) -> None:
         not isinstance(state.players, tuple)
         or not _MIN_PLAYERS <= len(state.players) <= _MAX_PLAYERS
     ):
-        raise ValueError("A chip tournament needs 2–32 players.")
+        raise ValueError(f"A chip tournament needs {_MIN_PLAYERS}–{_MAX_PLAYERS} players.")
     if not _number(state.table_count, _MAX_NUMBER, 1):
         raise ValueError("The table count must be a positive whole number.")
     for player in state.players:

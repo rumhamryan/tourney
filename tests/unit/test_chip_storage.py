@@ -29,7 +29,7 @@ def test_chip_withdrawal_snapshot_preserves_forfeited_chips() -> None:
     assert loads_tournament(dumps_tournament(state)) == state
 
 
-@pytest.mark.parametrize("players", [2, 3, 5, 32])
+@pytest.mark.parametrize("players", [2, 3, 5, 64])
 def test_round_trip_preserves_every_round_result_and_assignment(players: int) -> None:
     state = start_tournament(["Zoë 李"] * players, [2] * players, 3)
     while True:
