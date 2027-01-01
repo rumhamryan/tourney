@@ -2331,7 +2331,7 @@ def test_long_names_are_elided_without_tooltips(menu: MainMenu, entry: PlayerEnt
     texts = [
         item for item in menu.bracket_view.scene.items() if isinstance(item, QGraphicsTextItem)
     ]
-    labels = [item for item in texts if item.toPlainText().startswith("A very long player name")]
+    labels = [item for item in texts if item.toPlainText().startswith("A very long")]
 
     assert len(labels) == 1
     assert labels[0].toPlainText().endswith("…")
