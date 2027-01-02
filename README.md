@@ -1,64 +1,39 @@
 # Tourney
 
-Run a tournament without keeping a paper bracket or working out who plays next.
-Tourney tracks players, assigns matches to tables, records winners, and saves
-your progress as you go. It supports **2–64 players** in single elimination,
-double elimination, or a chip tournament.
+A portable desktop app for running **2–64 player** pool, darts, or tabletop
+tournaments — no paper brackets required. Supports **Single Elimination**,
+**Double Elimination**, and **Chip Tournaments**, automatically assigning
+matches to open tables and saving after every action.
 
-## Open the app
+Download **Tourney.exe** (Windows 11 x64, portable, offline) from the
+[Releases page](https://github.com/rumhamryan/tourney/releases). Because the
+executable is unsigned, Windows SmartScreen may prompt on first launch.
 
-Download **Tourney.exe** from the [Releases page](https://github.com/rumhamryan/tourney/releases)
-and double-click it. The portable app runs on **Windows 11 x64**. You do not
-need to install Python or stay connected to the internet to use it.
+![Tourney main menu](docs/images/main_menu.png)
 
-Keep the executable wherever convenient. Your tournament saves are separate
-files, so you can replace the executable when updating without losing an event.
-The app is unsigned, so Windows may show a warning when you download or open it.
+- **Single Elimination** — One loss eliminates a player.
+- **Double Elimination** — Two losses eliminate a player; winners' and losers' finalists meet in the grand final (with bracket reset if needed).
+- **Chip Tournament** — Every loss costs one chip; players are randomly paired each round until one player with chips remains.
 
-## Choose a tournament format
+---
 
-![Tourney main menu showing single elimination, double elimination, and chip tournament format cards](docs/images/main_menu.png)
+## Set up an event
 
-| Format | How players are eliminated | What to expect |
-| --- | --- | --- |
-| **Single Elimination** | One loss eliminates a player. | Winners advance through one bracket until the final decides the champion. |
-| **Double Elimination** | Two losses eliminate a player. | A first loss moves a player into the losers' bracket. The winners' and losers' finalists meet in the grand final. |
-| **Chip Tournament** | Each loss costs one chip. A player with no chips is out. | Players are randomly paired each round. The last player with chips wins. |
+![Annotated tournament setup screen](docs/images/tournament_setup.png)
 
-## Set up your event
+1. **Tables (1–30)** — Set how many tables are available for automatic match assignment.
+2. **Import Players…** — Load a `.txt` or `.csv` roster (replaces the current list).
+3. **Player name** — Enter a player's name, then press `Enter` or click **Add Player**.
+4. **Chip count** *(chip tournaments)* — Set starting chips (`1–10`) for the player being added or edited.
+5. **Registered Roster** — Select rows to remove, or click a row in chip setup to edit their name or starting chips.
+6. **Back to Menu** — Return to format selection without starting.
+7. **Remove Selected** — Delete highlighted players from the roster (`Delete`).
+8. **Start** — Choose where to save the tournament `.json` file and begin play.
 
-1. Choose a format from the main menu.
-2. Set **Number of tables** (1–30) to the number you have available. Tourney assigns
-   matches to those tables automatically.
-3. Enter each player's name and click **Add**, or use **Import Players…** to
-   load a list. You need **2–64 players**. For a chip tournament, also enter
-   each player's starting chip count, from **1 to 10**.
-4. Review the list and click **Start**. Choose where to save the tournament's
-   `.json` file, then begin play.
+<details>
+<summary>TXT / CSV import format</summary>
 
-**Duration** beside the player and table counts shows hours, minutes, and seconds
-since the first table assignment. It includes breaks and time while the app is
-closed. The timer stops when the tournament finishes, and the recap shows the
-final duration. Older saves without timing data show **Unavailable**.
-
-The suggested filename includes the date, time, format, and player count, such
-as `20261108_193000_single_elimination_32_players.json`. Keep this file
-somewhere you can find again; Tourney saves results to it throughout the event.
-
-To remove players before starting, select their names and click **Remove
-Selected**. In chip setup, click a player to edit their name or starting chips,
-then click **Update Player**. Add any name still in the entry field before
-clicking Start.
-
-![Tournament setup screen with table stepper, player entry fields, and registered roster with starting chip counts](docs/images/tournament_setup.png)
-
-### Import players from a TXT or CSV file
-
-Click **Import Players…** on any setup page and choose a `.txt` or `.csv` file.
-A successful import **replaces the current player list**, so import first and
-make any final adjustments afterward.
-
-For a simple list, put one name on each line:
+Save as **UTF-8** `.txt` or `.csv`. One name per line works for all formats (chip tournaments default to **4 chips**):
 
 ```text
 Alice
@@ -66,165 +41,88 @@ Bob
 Charlie
 ```
 
-This works for all three tournament formats. For chip tournaments, names
-imported without a chip count start with **4 chips each**.
-
-To specify starting chips, put a comma after each name, followed by the count:
+To set starting chips (`1–10`, optional header), add a comma and count:
 
 ```csv
 name,chips
 Alice,6
 Bob,4
-Charlie,4
 Derek,3
 ```
 
-The header is optional. Use whole-number chip counts from **1 to 10**; leave
-the count blank to use **4**. Save the file as **UTF-8** with either a `.txt`
-or `.csv` extension.
+Blank/duplicate rows, invalid chip counts, and entries past 64 players are skipped with a summary report.
 
-The import result reports how many players were added and which lines were
-skipped. Duplicate names, blank names, invalid chip counts, extra columns, and
-players beyond the 64-player limit are skipped while usable players are imported.
-Review the result and the player list before starting.
+</details>
 
-An unreadable file, unsupported encoding, broken CSV quoting, or a file with no
-usable players leaves your existing list unchanged.
+---
 
-## Run an elimination bracket
+## Elimination brackets
 
-Look for matches showing **In progress** and a green table number. Send those
-players to their assigned tables. When a match finishes, click its card and
-select the winner's name in the result dialog. Tourney advances the winner,
-updates the bracket, and assigns available matches to free tables. Use
-**Ctrl+scroll** or touchpad pinch to zoom the bracket; when zoomed, click the
-percentage badge in the top right to reset to **100%**.
+![Annotated double elimination bracket screen](docs/images/double_elimination_tournament.png)
 
-Completed single and double elimination tournaments open a recap with a prominent winner's
-podium in the top half of the window. Player records and match history stay in
-the bottom half, side by side at 1080p and stacked in narrower windows.
-In single elimination, semifinal losers share third place. In double elimination,
-the deciding final establishes first and second place, and the last losers'
-bracket loss establishes third. A required bracket reset must finish before the
-recap appears. Use **View Bracket** to inspect the completed
-draw and **View Recap** to return. Reopening a completed save also shows the recap;
-undoing the final result restores the active bracket.
-Player records sort by wins, with ties ordered by how far each player reached
-in the bracket.
+1. **Live status & zoom** — `Ctrl+scroll` or pinch to zoom; click the percentage pill to reset to `100%`. **Duration** tracks elapsed time from the first table assignment (including breaks).
+2. **Active match (green)** — Assigned to a table with a live match timer. Click the card to record the winner.
+3. **Completed match** — Winner highlighted in emerald alongside the final match duration.
+4. **Undo Last Action (`Ctrl+Z`)** — Reverts the last result, hold, resume, or withdrawal after showing a confirmation preview of restored tables.
+5. **Players…** — Opens the roster overlay to put players on hold or withdraw them.
+6. **Back to Menu** — Return to the main menu (progress is already auto-saved to the `.json` file).
 
-![Double elimination bracket with assigned tables, rounded match connectors, zoom indicator, and live timers](docs/images/double_elimination_tournament.png)
+---
 
-![Completed tournament recap showing the winner's podium, player records, and full match history](docs/images/tournament_recap.png)
+## Chip tournaments
 
-## Run a chip tournament
+![Annotated chip tournament screen](docs/images/chip_tournament.png)
 
-Click an active matchup and select the winner. The loser loses **one chip**;
-the winner keeps their current chips. A player who reaches zero is marked
-**Eliminated**. Finished matches and forfeits in the current round move to a
-collapsible **Completed this round** table beneath the active matchup grid
-(defaulting to **Newest first**), while after every match in the round finishes
-Tourney creates the next round's pairings automatically.
+1. **Leaderboard** — Live chip standings with `Bye`, `Hold`, and `Out` badges.
+2. **Active match (green)** — Click to pick the winner; the loser drops one chip and reaches `Out` at zero.
+3. **On-hold match (amber)** — Paused while a player is away. Click the card directly to resume.
+4. **Round selector** — Browse completed past rounds (read-only) or jump back to `(current)`.
+5. **Completed this round** — Collapsible table of finished matches, sortable **Newest first** or **Oldest first**. When all matches finish, the next round pairs automatically.
+6. **Undo Last Action (`Ctrl+Z`)** — Reverts the last result, hold, resume, or withdrawal after showing a confirmation preview.
+7. **Players…** — Opens the roster overlay to put players on hold or withdraw them.
+8. **Back to Menu** — Return to the main menu (progress is already auto-saved to the `.json` file).
 
-Use the dropdown beside **Matchups** to review past rounds in the same
-completed-results table (defaulting to **Oldest first**), with a sort selector
-to switch between **Newest first** and **Oldest first**. Past results are
-read-only, and the leaderboard stays current. Select the round marked
-**(current)** at the top of the list to resume entering results.
+<details>
+<summary>Chip pairing & bye fairness rules</summary>
 
-New rounds avoid a player's last played opponent, even if a bye fell between
-their matches. A rematch is allowed only when needed to complete a round while
-keeping byes fair, such as when only two players remain. Byes go to players with
-the fewest previous byes among those still competing. Among equally fair draws,
-Tourney minimizes consecutive rematches and then avoids back-to-back byes.
-Existing pairings stay fixed when loading or resuming a saved round.
+- New rounds avoid a player's most recent opponent (even across a bye), allowing a rematch only when required to finish a round fairly.
+- Byes go to active players with the fewest previous byes, minimizing consecutive rematches and back-to-back byes.
+- Played records and streaks exclude byes and forfeits.
 
-When a chip tournament finishes, the tournament screen becomes a recap with a
-winner's podium above sortable player records and full match history. Podium
-places follow elimination rounds, with tied players sharing a place and
-withdrawn players excluded. The tables stay in the bottom half of the window,
-side by side at 1080p and stacked in narrower windows. Reopening
-a completed save shows the same recap; Undo Last Action returns to play when
-the corrected tournament is no longer finished.
+</details>
 
-Played records and streaks exclude byes and forfeits. Match durations are measured
-from table assignment to result entry, including breaks. Older untimed matches
-display an unavailable duration.
+---
 
-![Chip tournament showing the ranked leaderboard, assigned tables, on-hold and waiting matches, and completed round table](docs/images/chip_tournament.png)
+## Recording results & managing players
 
-![In-window winner selection overlay over a blurred tournament backdrop](docs/images/winner_modal.png)
+Click any green table card to pick the winner — results auto-save and the next waiting match takes the open table immediately:
 
-## Correct a result
+![Recording a match winner](docs/images/record_result.gif)
 
-If you picked the wrong winner, click **Undo Last Action** or press **Ctrl+Z**.
-Review the confirmation: it shows which table assignment will be restored.
-Stop any affected play before confirming, since undo can bring an earlier
-match back onto a table.
+If a player steps away, open **Players…** → **Put on Hold** to free their table right away; click their amber card when they return to resume:
 
-## Put a player on hold
+![Putting a player on hold and resuming](docs/images/hold_and_resume.gif)
 
-If a player steps away or is not ready when called to a table, click **Players…**,
-select their name, and click **Put on Hold**.
+- **Withdrawals** — Open **Players…** → **Withdraw…** to forfeit a player's remaining match (and remaining chips in chip tournaments). Undoable with `Ctrl+Z`.
+- **Auto-save & resume** — Every action saves to the `.json` file shown in the header. Reopen any event from the main menu with **Load Tournament** (`Ctrl+O`), or save to a new path with `Ctrl+Shift+S`.
 
-- If the player is waiting, Tourney skips their match during table scheduling so
-  other ready matches can take open tables.
-- If the player is already assigned to a table, their active match is paused and
-  unassigned immediately (resetting its start timer), freeing that table so the
-  next ready match can start right away.
+---
 
-Held players appear as **On hold** in the roster, on match cards, on the chip
-leaderboard, and in the tournament status banner. When they return, click their
-held match card directly (if both players in the match are on hold, clicking the
-card resumes both at once) or open **Players…**, select their name, and click
-**Resume**. Hold and resume actions save automatically and can be reversed with
-**Undo Last Action** (`Ctrl+Z`).
+## Post-event recap
 
-## Withdraw a player
+Once the final match finishes, Tourney opens a podium recap with sortable player records and full match history. In elimination events, toggle **View Bracket** / **View Recap** anytime, or press `Ctrl+Z` to undo the final result and return to play.
 
-If someone needs to leave, click **Players…**, select their name, and click
-**Withdraw…**. Review the confirmation before withdrawing them: it explains
-which match will end by forfeit, which table will become available, and whether
-the withdrawal will decide the champion. Cancel leaves the tournament unchanged.
+![Completed tournament recap](docs/images/tournament_recap.png)
 
-In single and double elimination, the player's completed results stay recorded.
-Their opponent advances by **forfeit** when the next matchup is determined.
-A withdrawn player will not be assigned another match in either bracket.
+---
 
-In a chip tournament, withdrawal forfeits **all remaining chips**. An unfinished
-opponent wins by forfeit without losing chips. Other pairings stay intact, and
-the withdrawn player is excluded from future rounds. When only one player with
-chips remains, the tournament ends and that player is the champion.
+## Keyboard shortcuts
 
-The player remains visible as **Withdrawn**, distinct from **Eliminated**.
-Withdrawals save automatically. To correct an accidental withdrawal, use
-**Undo Last Action**; if other actions followed it, undo those first. Undo
-restores the previous chips, pairings, and table assignments, so stop affected
-play before confirming. There is no separate reinstatement action.
-
-## Stop and resume later
-
-Every result and undo is saved automatically to the tournament file shown on
-screen. You can close Tourney and come back later.
-
-To resume, open Tourney, choose **Load Tournament** from the main menu, and
-select the event's `.json` file. Your bracket or chip round, table assignments,
-and results return exactly as saved. Use Load Tournament to continue an event;
-choosing a format and clicking Start creates a new one.
-
-To save under another name or move the active save to a different folder,
-press **Ctrl+Shift+S** on the tournament screen. Choose the new file; Tourney
-will use that location for future automatic saves. Keep the `.json` file if
-you move the event to another computer.
-
-## Useful keyboard shortcuts
-
-| Action | Shortcut on Windows |
+| Action | Shortcut |
 | --- | --- |
-| Add a player in elimination setup | Enter in the name field |
-| Enter a chip player | Enter in the name field moves to chips; Enter in the chip field adds the player |
-| Remove selected players in setup | Delete while the player list has focus |
-| Undo the last action (result, hold, or withdrawal) | Ctrl+Z |
-| Save the tournament under another name | Ctrl+Shift+S |
-| Load a tournament from the main menu | Ctrl+O |
-| Leave a winner dialog without recording a result | Escape |
-| Move between controls | Tab / Shift+Tab |
+| Add player in setup | `Enter` |
+| Remove selected players in setup | `Delete` |
+| Undo last action | `Ctrl+Z` |
+| Load tournament (main menu) | `Ctrl+O` |
+| Save tournament as… | `Ctrl+Shift+S` |
+| Close open modal | `Escape` |
