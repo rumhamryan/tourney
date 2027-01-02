@@ -6,7 +6,6 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QKeySequence,
-    QResizeEvent,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -16,10 +15,8 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
-    QLabel,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
@@ -27,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from chip_recap import ChipRecapView, _winner_green
+from chip_recap import ChipRecapView
 from chip_tournament import (
     ChipMatch,
     ChipTournament,
@@ -35,40 +32,25 @@ from chip_tournament import (
     tournament_finished,
     validate_tournament,
 )
-from tournament_state import _timer_text
+from match_card import (
+    HOLD_BLINK_MS,
+    BadgeKind,
+    MatchCard,
+    MatchCardData,
+    MatchCardSlot,
+    card_label,
+    configure_keyboard_button,
+)
 from tournament_summary import TournamentSummary
 from ui_metrics import (
     BODY_POINT_SIZE,
     BUTTON_HEIGHT,
-    CARD_HEIGHT,
     CARD_WIDTH,
     LAYOUT_SPACING,
     OPERATOR_DIALOG_SCALE,
     PAGE_MARGIN,
     PAGE_TITLE_POINT_SIZE,
 )
-
-_HOLD_YELLOW = "#facc15"
-_HOLD_WHITE = "#ffffff"
-_HOLD_BLINK_MS = 800
-
-
-def _label(text: str, *, bold: bool = False) -> QLabel:
-    label = QLabel(text)
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    font = QFont()
-    font.setBold(bold)
-    label.setFont(font)
-    label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-    return label
-
-
-def _keyboard_button(button: QPushButton) -> None:
-    button.setAutoDefault(False)
-    for key in [Qt.Key.Key_Return, Qt.Key.Key_Enter]:
-        shortcut = QShortcut(QKeySequence(key), button)
-        shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
-        shortcut.activated.connect(button.click)
 
 
 class _ResultDialog(QDialog):
@@ -79,7 +61,7 @@ class _ResultDialog(QDialog):
         self.setMinimumWidth(480)
         self.winner_buttons: list[QPushButton] = []
         layout = QVBoxLayout(self)
-        layout.addWidget(_label("Select the winner."))
+        layout.addWidget(card_label("Select the winner."))
         names = [state.players[index].name for index in match.players]
         for index, name, position in zip(
             match.players, names, ["Top player", "Bottom player"], strict=True
@@ -125,7 +107,7 @@ class _ResultDialog(QDialog):
         button.setText(text.replace("&", "&&"))
         button.setAccessibleName(label)
         button.setMinimumHeight(48)
-        _keyboard_button(button)
+        configure_keyboard_button(button)
         button.clicked.connect(lambda: self._choose(index))
         return button
 
@@ -134,158 +116,85 @@ class _ResultDialog(QDialog):
         self.accept()
 
 
-class _ElidedLabel(QLabel):
-    def __init__(self, text: str, *, bold: bool = False) -> None:
-        super().__init__(text)
-        self.full_text = text
-        self.setTextFormat(Qt.TextFormat.PlainText)
-        font = self.font()
-        font.setBold(bold)
-        self.setFont(font)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-
-    def resizeEvent(self, event: QResizeEvent) -> None:
-        super().resizeEvent(event)
-        self.setText(
-            self.fontMetrics().elidedText(self.full_text, Qt.TextElideMode.ElideRight, self.width())
-        )
+def _chip_held_players(
+    state: ChipTournament, match: ChipMatch, *, historical: bool
+) -> tuple[int, ...]:
+    if (
+        historical
+        or match.table_number is not None
+        or match.winner_index is not None
+        or match.disposition == "cancelled"
+    ):
+        return ()
+    return tuple(index for index in match.players if state.players[index].on_hold)
 
 
-class _MatchCard(QPushButton):
-    def __init__(
-        self, state: ChipTournament, match: ChipMatch, parent: QWidget, *, historical: bool
-    ) -> None:
-        super().__init__(parent)
-        _keyboard_button(self)
-        self.held_players = self._held_players(state, match, historical=historical)
-        starts = [
-            value
-            for index in self.held_players
-            if (value := state.players[index].hold_started_at_ms) is not None
-        ]
-        self._hold_started_at_ms: int | None = min(starts) if starts else None
-        style = (
-            "QPushButton { background: palette(base); border: 2px solid white; padding: 12px; }"
-            "QPushButton:focus { border: 2px solid palette(highlight); }"
-        )
-        if historical:
-            # Keep results readable even though the buttons are disabled.
-            style += f"QLabel:disabled {{ color: {self.palette().text().color().name()}; }}"
-        self.setStyleSheet(style)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 10, 14, 10)
-        layout.addLayout(self._build_header(match))
-        self.player_labels = self._build_players(state, match, layout)
-        status = self._match_status(state, match, historical=historical)
-        self.status_label: _ElidedLabel | None = None
-        self._build_footer(match, layout, "" if historical else status)
-        clickable = match.table_number is not None or bool(self.held_players)
-        self.setEnabled(clickable)
-        self.setCursor(
-            Qt.CursorShape.PointingHandCursor if clickable else Qt.CursorShape.ArrowCursor
-        )
-        self.setAccessibleName(
-            f"{match.identifier}, {self._badge_text_value}, "
-            + " versus ".join(label.full_text for label in self.player_labels)
-            + f", {status}"
-        )
+def _chip_badge(match: ChipMatch, *, held: bool) -> tuple[str, BadgeKind]:
+    if match.table_number is not None:
+        return f"Table {match.table_number}", "active"
+    if match.disposition in {"forfeit", "cancelled"}:
+        return "Forfeit", "default"
+    if match.winner_index is not None:
+        return "Complete", "default"
+    if held:
+        return "On Hold", "hold"
+    return "Waiting", "default"
 
-    @staticmethod
-    def _held_players(
-        state: ChipTournament, match: ChipMatch, *, historical: bool
-    ) -> tuple[int, ...]:
-        if (
-            historical
-            or match.table_number is not None
-            or match.winner_index is not None
-            or match.disposition == "cancelled"
-        ):
-            return ()
-        return tuple(index for index in match.players if state.players[index].on_hold)
 
-    def _build_header(self, match: ChipMatch) -> QHBoxLayout:
-        header = QHBoxLayout()
-        header.addWidget(_label(match.identifier, bold=True))
-        header.addStretch()
-        self._badge_text_value = self._badge_text(match)
-        self.badge_label = _label(self._badge_text_value, bold=True)
-        green = _winner_green(self.palette().base().color())
-        if match.table_number is not None:
-            self.badge_label.setStyleSheet(f"color: {green};")
-        elif self.held_players:
-            self.badge_label.setStyleSheet(f"color: {_HOLD_YELLOW};")
-        header.addWidget(self.badge_label)
-        return header
+def _chip_match_status(state: ChipTournament, match: ChipMatch, *, historical: bool) -> str:
+    if match.disposition == "forfeit" and not historical:
+        loser = next(index for index in match.players if index != match.winner_index)
+        return f"Forfeit · {state.players[loser].name} withdrew"
+    if match.winner_index is not None:
+        return f"Winner: {state.players[match.winner_index].name}"
+    if match.disposition == "cancelled":
+        return "Forfeit · Tournament finished"
+    if match.table_number:
+        return "In progress"
+    if any(state.players[index].on_hold for index in match.players):
+        return "On hold"
+    return "Waiting for a table"
 
-    def _build_players(
-        self, state: ChipTournament, match: ChipMatch, layout: QVBoxLayout
-    ) -> list[_ElidedLabel]:
-        green = _winner_green(self.palette().base().color())
-        labels: list[_ElidedLabel] = []
-        for index in match.players:
-            winner = index == match.winner_index
-            label = _ElidedLabel(state.players[index].name, bold=winner)
-            label.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
-            if winner:
-                label.setStyleSheet(f"color: {green};")
-            labels.append(label)
-            layout.addWidget(label)
-        return labels
 
-    @staticmethod
-    def _badge_text(match: ChipMatch) -> str:
-        if match.table_number is not None:
-            return f"Table {match.table_number}"
-        if match.disposition == "forfeit":
-            return "Forfeit"
-        if match.disposition == "cancelled":
-            return "Cancelled"
-        return "Final" if match.winner_index is not None else "Waiting"
+def _chip_slot(state: ChipTournament, match: ChipMatch, index: int) -> MatchCardSlot:
+    winner = index == match.winner_index
+    forfeited = (match.disposition == "forfeit" and not winner) or (
+        match.disposition == "cancelled" and state.players[index].withdrawn_round is not None
+    )
+    return MatchCardSlot(state.players[index].name, winner=winner, forfeited=forfeited)
 
-    def _build_footer(self, match: ChipMatch, layout: QVBoxLayout, status: str) -> None:
-        footer = QHBoxLayout()
-        if status:
-            self.status_label = _ElidedLabel(status)
-            footer.addWidget(self.status_label, 1)
-        else:
-            footer.addStretch()
-        self.timer_label = _label("")
-        footer.addWidget(self.timer_label, 0, Qt.AlignmentFlag.AlignRight)
-        layout.addLayout(footer)
-        self._match = match
-        self._refresh_timer()
 
-    def set_hold_highlight(self, *, yellow: bool) -> None:
-        if self.held_players:
-            color = _HOLD_YELLOW if yellow else _HOLD_WHITE
-            self.badge_label.setStyleSheet(f"color: {color};")
-
-    def _refresh_timer(self) -> None:
-        match = self._match
-        if self._hold_started_at_ms is not None:
-            self.timer_label.setText(_timer_text(self._hold_started_at_ms, None))
-            return
-        self.timer_label.setText(
-            _timer_text(match.started_at_ms, match.finished_at_ms)
-            if match.started_at_ms is not None
-            else ""
-        )
-
-    @staticmethod
-    def _match_status(state: ChipTournament, match: ChipMatch, *, historical: bool) -> str:
-        if match.disposition == "forfeit" and not historical:
-            loser = next(index for index in match.players if index != match.winner_index)
-            return f"Forfeit · {state.players[loser].name} withdrew"
-        if match.winner_index is not None:
-            return f"Winner: {state.players[match.winner_index].name}"
-        if match.disposition == "cancelled":
-            return "Cancelled · Tournament finished"
-        if match.table_number:
-            return "In progress"
-        if any(state.players[index].on_hold for index in match.players):
-            return "On hold"
-        return "Waiting for a table"
+def _chip_card_data(state: ChipTournament, match: ChipMatch, *, historical: bool) -> MatchCardData:
+    held_players = _chip_held_players(state, match, historical=historical)
+    hold_starts = [
+        value
+        for index in held_players
+        if (value := state.players[index].hold_started_at_ms) is not None
+    ]
+    if hold_starts:
+        started_at_ms: int | None = min(hold_starts)
+        finished_at_ms: int | None = None
+    else:
+        started_at_ms = match.started_at_ms
+        finished_at_ms = match.finished_at_ms
+    badge, badge_kind = _chip_badge(match, held=bool(held_players))
+    accessible_status = _chip_match_status(state, match, historical=historical)
+    first, second = match.players
+    slots = (_chip_slot(state, match, first), _chip_slot(state, match, second))
+    finalized = match.winner_index is not None or match.disposition in {"forfeit", "cancelled"}
+    return MatchCardData(
+        identifier=match.identifier,
+        players=slots,
+        badge=badge,
+        badge_kind=badge_kind,
+        accessible_status=accessible_status,
+        started_at_ms=started_at_ms,
+        finished_at_ms=finished_at_ms,
+        clickable=not historical and (match.table_number is not None or bool(held_players)),
+        muted=finalized,
+        finalized=finalized,
+        held_players=held_players,
+    )
 
 
 class ChipView(QWidget):
@@ -301,16 +210,16 @@ class ChipView(QWidget):
         self.tournament: ChipTournament | None = None
         self.read_only = False
         self.busy = False
-        self.match_cards: dict[str, _MatchCard] = {}
+        self.match_cards: dict[str, MatchCard] = {}
         self._hold_yellow = True
         self._hold_blink = QTimer(self)
         self._hold_blink.timeout.connect(self._toggle_hold_color)
         self._scale = 1.0
         self._columns = 1
-        self.title_label = _label("Chip Tournament", bold=True)
+        self.title_label = card_label("Chip Tournament", bold=True)
         self.summary_label = TournamentSummary()
-        self.status_label = _label("")
-        self.file_label = _label("")
+        self.status_label = card_label("")
+        self.file_label = card_label("")
         self.file_label.setWordWrap(True)
         self.status_label.setWordWrap(True)
         self.back_button = QPushButton("&Back to Menu")
@@ -333,7 +242,7 @@ class ChipView(QWidget):
     def _refresh_timers(self) -> None:
         self.summary_label.refresh()
         for card in self.match_cards.values():
-            card._refresh_timer()
+            card.refresh_timer()
 
     def _build_layout(self) -> None:
         self._layout = QVBoxLayout(self)
@@ -362,7 +271,7 @@ class ChipView(QWidget):
         self.leaderboard_pane = QWidget()
         layout = QVBoxLayout(self.leaderboard_pane)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.leaderboard_title = _label("Leaderboard", bold=True)
+        self.leaderboard_title = card_label("Leaderboard", bold=True)
         layout.addWidget(self.leaderboard_title)
         self.leaderboard = QTreeWidget()
         self.leaderboard.setAccessibleName("Current chip leaderboard")
@@ -374,7 +283,7 @@ class ChipView(QWidget):
         self.leaderboard.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.leaderboard.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.leaderboard, 1)
-        self.bye_label = _label("")
+        self.bye_label = card_label("")
         self.bye_label.setWordWrap(True)
         layout.addWidget(self.bye_label)
         self.splitter.addWidget(self.leaderboard_pane)
@@ -384,7 +293,7 @@ class ChipView(QWidget):
         layout = QVBoxLayout(pane)
         layout.setContentsMargins(0, 0, 0, 0)
         header = QHBoxLayout()
-        header.addWidget(_label("Matchups", bold=True))
+        header.addWidget(card_label("Matchups", bold=True))
         header.addStretch()
         self.round_selector = QComboBox()
         self.round_selector.setAccessibleName("Matchup round")
@@ -405,7 +314,7 @@ class ChipView(QWidget):
 
     def _connect_keyboard(self) -> None:
         for button in [self.undo_button, self.players_button, self.back_button]:
-            _keyboard_button(button)
+            configure_keyboard_button(button)
         self.save_action = QAction("Save As…", self)
         self.save_action.setShortcut(QKeySequence(QKeySequence.StandardKey.SaveAs))
         self.save_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -432,12 +341,7 @@ class ChipView(QWidget):
         for button in [self.undo_button, self.players_button, self.back_button]:
             button.setMinimumHeight(round(BUTTON_HEIGHT * scale))
         for card in self.match_cards.values():
-            card.setMinimumWidth(round(CARD_WIDTH * scale))
-            card.setFixedHeight(round(CARD_HEIGHT * scale))
-            for label in card.findChildren(QLabel):
-                label_font = QFont(label.font())
-                label_font.setPointSizeF(BODY_POINT_SIZE * scale)
-                label.setFont(label_font)
+            card.apply_scale(scale)
         self._reflow()
 
     def show_tournament(self, state: ChipTournament) -> None:
@@ -525,7 +429,9 @@ class ChipView(QWidget):
         for match in round_.matches:
             if current and match.winner_index is not None and match.disposition != "forfeit":
                 continue
-            card = _MatchCard(state, match, self._match_content, historical=not current)
+            card = MatchCard(
+                _chip_card_data(state, match, historical=not current), self._match_content
+            )
             if current:
                 self._connect_card(card, match)
             self.match_cards[match.identifier] = card
@@ -533,21 +439,21 @@ class ChipView(QWidget):
         self._apply_scale(self._scale)
         self.match_scroll.verticalScrollBar().setValue(position)
 
-    def _connect_card(self, card: _MatchCard, match: ChipMatch) -> None:
-        editable = not self.read_only and not self.busy
+    def _connect_card(self, card: MatchCard, match: ChipMatch) -> None:
         if card.held_players:
-            card.setEnabled(editable)
-            card.setCursor(
-                Qt.CursorShape.PointingHandCursor if editable else Qt.CursorShape.ArrowCursor
-            )
             card.clicked.connect(
                 lambda checked=False, players=card.held_players: self._request_resume(players)
             )
-            return
-        card.setEnabled(match.table_number is not None and editable)
-        card.clicked.connect(
-            lambda checked=False, identifier=match.identifier: self._open_result(identifier)
-        )
+        else:
+            card.clicked.connect(
+                lambda checked=False, identifier=match.identifier: self._open_result(identifier)
+            )
+        card.set_interactive(card.clickable and not self.read_only and not self.busy)
+
+    def sync_card_interactivity(self, *, editable: bool) -> None:
+        """Enable or disable card actions to match the current editing state."""
+        for card in self.match_cards.values():
+            card.set_interactive(editable and card.clickable)
 
     def _request_resume(self, players: tuple[int, ...]) -> None:
         if self.tournament is None or self.read_only or self.busy or not players:
@@ -559,7 +465,7 @@ class ChipView(QWidget):
             self._hold_yellow = True
             self._apply_hold_color()
             if not self._hold_blink.isActive():
-                self._hold_blink.start(_HOLD_BLINK_MS)
+                self._hold_blink.start(HOLD_BLINK_MS)
         else:
             self._hold_blink.stop()
 

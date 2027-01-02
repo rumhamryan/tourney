@@ -801,21 +801,8 @@ class MainMenu(QDialog):
             if not editable:
                 view.back_button.setText("&Back to Menu")
         self.chip_view.busy = busy
-        for held_card in self.bracket_view.held_cards.values():
-            enabled = editable and not busy
-            held_card.setCursor(
-                Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor
-            )
-        assignments = self._active_assignments(self.chip_tournament) if self.chip_tournament else {}
-        for identifier, card in self.chip_view.match_cards.items():
-            if card.held_players:
-                enabled = editable and not busy
-                card.setEnabled(enabled)
-                card.setCursor(
-                    Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor
-                )
-            else:
-                card.setEnabled(editable and not busy and identifier in assignments)
+        for view in (self.bracket_view, self.chip_view):
+            view.sync_card_interactivity(editable=editable and not busy)
         self.player_entry.setEnabled(not busy)
         for button in self._menu_buttons():
             button.setEnabled(not busy)

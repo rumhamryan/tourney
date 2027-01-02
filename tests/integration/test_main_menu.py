@@ -3,8 +3,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QPalette
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QKeySequence, QPalette, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -634,6 +634,65 @@ def test_recording_result_preserves_bracket_scroll(menu: MainMenu, entry: Player
         graphics.horizontalScrollBar().value(),
         graphics.verticalScrollBar().value(),
     ) == position
+
+
+def _send_bracket_wheel(
+    view: BracketView, scene_point: QPointF, *, dx: int = 0, dy: int = 0
+) -> tuple[int, int]:
+    graphics = view.graphics
+    vbar, hbar = graphics.verticalScrollBar(), graphics.horizontalScrollBar()
+    viewport = graphics.viewport()
+    position = QPointF(graphics.mapFromScene(scene_point))
+    global_pos = QPointF(viewport.mapToGlobal(position.toPoint()))
+    event = QWheelEvent(
+        position,
+        global_pos,
+        QPoint(0, 0),
+        QPoint(dx, dy),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.ScrollUpdate,
+        False,
+    )
+    before = (vbar.value(), hbar.value())
+    QApplication.sendEvent(viewport, event)
+    QApplication.processEvents()
+    return vbar.value() - before[0], hbar.value() - before[1]
+
+
+def test_bracket_wheel_and_arrow_scrolling_work_over_all_match_cards(
+    menu: MainMenu, entry: PlayerEntry
+) -> None:
+    entry.table_count_input.setValue(2)
+    _start_players(entry, [f"Player {index}" for index in range(32)])
+    _wait_scheduling(menu)
+    menu.resize(900, 700)
+    QApplication.processEvents()
+    view = menu.bracket_view
+    graphics = view.graphics
+    vbar, hbar = graphics.verticalScrollBar(), graphics.horizontalScrollBar()
+    assert vbar.maximum() > 0 and hbar.maximum() > 0
+
+    active_id = next(key for key, card in view.match_cards.items() if card.isEnabled())
+    disabled_id = next(key for key, card in view.match_cards.items() if not card.isEnabled())
+    for point in [
+        QPointF(5, 5),
+        view.match_rects[active_id].center(),
+        view.match_rects[disabled_id].center(),
+    ]:
+        graphics.centerOn(point)
+        QApplication.processEvents()
+        vbar.setValue(min(vbar.value(), max(0, vbar.maximum() - 10)))
+        hbar.setValue(min(hbar.value(), max(0, hbar.maximum() - 10)))
+        assert _send_bracket_wheel(view, point, dy=-120)[0] > 0
+        assert _send_bracket_wheel(view, point, dx=-120)[1] > 0
+
+    graphics.setFocus()
+    vbar.setValue(0)
+    QTest.keyClick(graphics, Qt.Key.Key_Down)
+    QApplication.processEvents()
+    assert vbar.value() > 0
+    assert view.match_cards[active_id].focusPolicy() == Qt.FocusPolicy.NoFocus
 
 
 def test_invalid_result_keeps_tournament_and_warns(menu: MainMenu, entry: PlayerEntry) -> None:
@@ -1802,16 +1861,19 @@ def test_start_opens_preview_with_shuffled_players_and_table_count(
     assert entry.player_names() == names
 
 
+def _bracket_card_labels(view: BracketView) -> list[QLabel]:
+    return [label for card in view.match_cards.values() for label in card.findChildren(QLabel)]
+
+
 @pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
 def test_bracket_byes_omit_automatic_advance_note(menu: MainMenu, format_: str) -> None:
     draw = build_preview(["Alice", "Bob", "Carol"], format_)
     menu.bracket_view.show_draw(draw, 2)
     assert any(any(source.empty for source in match.slots) for match in draw.matches)
-    texts = [
-        item for item in menu.bracket_view.scene.items() if isinstance(item, QGraphicsTextItem)
-    ]
-    assert all("Bye: automatic advance" not in item.toPlainText() for item in texts)
-    assert all(item.toolTip() == "" for item in texts)
+    labels = _bracket_card_labels(menu.bracket_view)
+    assert labels
+    assert all("Bye: automatic advance" not in label.text() for label in labels)
+    assert all(label.toolTip() == "" for label in labels)
 
 
 def test_double_preview_shows_both_sides_and_conditional_reset(
@@ -1824,11 +1886,7 @@ def test_double_preview_shows_both_sides_and_conditional_reset(
         entry.add_button.click()
     entry.start_button.click()
     _wait_scheduling(menu)
-    texts = [
-        item.toPlainText()
-        for item in menu.bracket_view.scene.items()
-        if isinstance(item, QGraphicsTextItem)
-    ]
+    texts = [label.text() for label in _bracket_card_labels(menu.bracket_view)]
 
     assert [
         label.accessibleName() for label in menu.bracket_view.graphics.heading.round_labels
@@ -1844,11 +1902,14 @@ def test_double_preview_shows_both_sides_and_conditional_reset(
     assert any(identifier.startswith("L") for identifier in menu.bracket_view.match_rects)
     assert "F1" in texts
     assert "GF" not in texts
-    assert "Winner of F1" in texts
-    assert "Loser of F1" in texts
     assert "F2" in texts
     assert "RESET" not in texts
-    assert "If losers' finalist wins F1" in texts
+    reset_card = menu.bracket_view.match_cards["RESET"]
+    assert reset_card.message_label is not None
+    assert reset_card.message_label.text() == "If loser's finalist wins F1"
+    assert reset_card.player_labels == []
+    assert reset_card.badge_label.text() == ""
+    assert reset_card.muted
 
 
 @pytest.mark.parametrize("player_count", [2, 3, 5, 8, 64])
@@ -1924,7 +1985,7 @@ def test_section_and_round_headings_only_render_in_pinned_header(
     )
     texts = [
         item.toPlainText() for item in view.scene.items() if isinstance(item, QGraphicsTextItem)
-    ]
+    ] + [label.text() for label in _bracket_card_labels(view)]
     assert not {"Winners' bracket", "Losers' bracket", "Grand final", "Reset final"}.intersection(
         texts
     )
@@ -2328,15 +2389,13 @@ def test_long_names_are_elided_without_tooltips(menu: MainMenu, entry: PlayerEnt
     assert entry.player_list.item(0) is not None
     assert entry.player_list.item(0).toolTip() == ""
     entry.start_button.click()
-    texts = [
-        item for item in menu.bracket_view.scene.items() if isinstance(item, QGraphicsTextItem)
-    ]
-    labels = [item for item in texts if item.toPlainText().startswith("A very long")]
+    all_labels = _bracket_card_labels(menu.bracket_view)
+    labels = [label for label in all_labels if label.text().startswith("A very long")]
 
     assert len(labels) == 1
-    assert labels[0].toPlainText().endswith("…")
-    assert labels[0].toPlainText() != long_name.strip()
-    assert all(item.toolTip() == "" for item in texts)
+    assert labels[0].text().endswith("…")
+    assert labels[0].text() != long_name.strip()
+    assert all(label.toolTip() == "" for label in all_labels)
 
 
 def test_import_tooltip_matches_selected_format(menu: MainMenu) -> None:
@@ -2499,49 +2558,48 @@ def test_active_match_shows_green_table_number_inside_header(
             draw_locked=True,
         )
     )
-    texts = [item for item in view.scene.items() if isinstance(item, QGraphicsTextItem)]
-    badge = next(item for item in texts if item.toPlainText() == f"Table {table_number}")
-    identifier = next(item for item in texts if item.toPlainText() == "W1")
+    card = view.match_cards["W1"]
+    badge = card.badge_label
+    identifier = card.identifier_label
 
-    color = badge.defaultTextColor()
+    assert badge.text() == f"Table {table_number}"
+    assert identifier.text() == "W1"
+    color = badge.palette().windowText().color()
     assert color.green() > color.red()
     assert color.green() > color.blue()
     assert badge.font().bold()
-    assert badge.pos().y() == identifier.pos().y()
-    assert view.match_rects["W1"].contains(badge.sceneBoundingRect())
-    assert not badge.sceneBoundingRect().intersects(identifier.sceneBoundingRect())
+    assert badge.geometry().y() == identifier.geometry().y()
+    assert card.rect().contains(badge.geometry())
+    assert not badge.geometry().intersects(identifier.geometry())
 
 
-def test_table_badge_preserves_custom_name_and_clears_when_draw_changes(
+def test_table_badge_ignores_custom_name_and_clears_when_draw_changes(
     menu: MainMenu, saved_state: TournamentState
 ) -> None:
     view = menu.bracket_view
     view.show_tournament(saved_state)
-    texts = [item for item in view.scene.items() if isinstance(item, QGraphicsTextItem)]
-    badge = next(item for item in texts if item.toPlainText() == "Table 2")
+    card = view.match_cards["W2"]
+    badge = card.badge_label
 
+    assert badge.text() == "Table 2"
     assert badge.toolTip() == ""
-    assert sum(item.toPlainText().startswith("Table ") for item in texts) == 1
-    assert any(item.toPlainText() == "In progress · Feature table" for item in texts)
-    assert view.match_rects["W2"].contains(badge.sceneBoundingRect())
+    assert sum(c.badge_label.text().startswith("Table ") for c in view.match_cards.values()) == 1
+    assert not any("Feature table" in label.text() for label in _bracket_card_labels(view))
+    assert card.rect().contains(badge.geometry())
     assert all(
-        not rectangle.contains(badge.sceneBoundingRect())
-        for match_id, rectangle in view.match_rects.items()
+        not other.badge_label.text().startswith("Table ")
+        for match_id, other in view.match_cards.items()
         if match_id != "W2"
     )
     view.show_draw(saved_state.draw, saved_state.table_count)
     assert not any(
-        isinstance(item, QGraphicsTextItem) and item.toPlainText().startswith("Table ")
-        for item in view.scene.items()
+        other.badge_label.text().startswith("Table ") for other in view.match_cards.values()
     )
 
 
-@pytest.mark.parametrize(
-    "label",
-    ["Feature table", "Feature table " * 100, "X" * 200],
-    ids=["custom", "long", "unbroken"],
-)
-def test_wrapped_match_notes_fit_inside_cards_without_tooltips(menu: MainMenu, label: str) -> None:
+def test_conditional_final_center_message_fits_inside_card_without_tooltips(
+    menu: MainMenu,
+) -> None:
     view = menu.bracket_view
     draw = build_preview(["Alice", "Bob", "Carol", "Dana"], "Double Elimination")
     view.show_tournament(
@@ -2550,22 +2608,17 @@ def test_wrapped_match_notes_fit_inside_cards_without_tooltips(menu: MainMenu, l
             draw.names,
             1,
             progress=(MatchProgress("W1", "in_progress", table_number=1),),
-            table_labels=(TableLabel(1, label),),
+            table_labels=(TableLabel(1, "Feature table " * 50),),
             draw_locked=True,
         )
     )
-    texts = [item for item in view.scene.items() if isinstance(item, QGraphicsTextItem)]
-    for match_id, prefix, full_note in [
-        ("W1", "In progress · ", f"In progress · {label}"),
-        ("RESET", "If losers' finalist wins F1", "If losers' finalist wins F1"),
-    ]:
-        item = next(item for item in texts if item.toPlainText().startswith(prefix))
-        assert view.match_rects[match_id].contains(item.sceneBoundingRect())
-        assert item.toolTip() == ""
-        if label == "Feature table" or match_id == "RESET":
-            assert item.toPlainText() == full_note
-        else:
-            assert item.toPlainText().endswith("…")
+    assert view.match_cards["W1"].badge_label.text() == "Table 1"
+    assert not any("Feature table" in label.text() for label in _bracket_card_labels(view))
+    reset_card = view.match_cards["RESET"]
+    assert reset_card.message_label is not None
+    assert reset_card.message_label.text() == "If loser's finalist wins F1"
+    assert reset_card.rect().contains(reset_card.message_label.geometry())
+    assert reset_card.message_label.toolTip() == ""
 
 
 def test_save_as_writes_exact_draw_and_setup_order(
@@ -2596,20 +2649,16 @@ def test_bracket_highlights_only_winning_slot(menu: MainMenu, format_: str, winn
     draw = build_preview(["Same", "Same", "C", "D"], format_)
     progress = (MatchProgress("W1", "completed", winner),)
     view.show_tournament(TournamentState(draw, draw.names, 1, progress, draw_locked=True))
-    items = [item for item in view.scene.items() if isinstance(item, QGraphicsTextItem)]
-    assert not any(item.toPlainText().startswith("Winner:") for item in items)
-    names = sorted(
-        (
-            item
-            for item in items
-            if item.toPlainText() == "Same" and view.match_rects["W1"].contains(item.pos())
-        ),
-        key=lambda item: item.pos().y(),
-    )
+    assert not any(label.text().startswith("Winner:") for label in _bracket_card_labels(view))
+    names = view.match_cards["W1"].player_labels
+    assert [label.text() for label in names] == ["Same", "Same"]
     assert names[winner].font().bold()
-    assert names[winner].defaultTextColor().name() in {"#15803d", "#4ade80"}
+    assert names[winner].palette().windowText().color().name() in {"#15803d", "#4ade80"}
     assert not names[1 - winner].font().bold()
-    assert names[1 - winner].defaultTextColor() != names[winner].defaultTextColor()
+    assert (
+        names[1 - winner].palette().windowText().color()
+        != names[winner].palette().windowText().color()
+    )
 
 
 def test_load_restores_saved_progress_without_shuffling(
@@ -2627,14 +2676,11 @@ def test_load_restores_saved_progress_without_shuffling(
     assert menu.bracket_view.draw == saved_state.draw
     assert menu.player_entry.player_names() == list(saved_state.entry_names)
     assert menu.player_entry.table_count() == saved_state.table_count
-    texts = {
-        item.toPlainText()
-        for item in menu.bracket_view.scene.items()
-        if isinstance(item, QGraphicsTextItem)
-    }
+    texts = {label.text() for label in _bracket_card_labels(menu.bracket_view)}
     assert "李" in texts
     assert "Winner: 李" not in texts
-    assert "In progress · Feature table" in texts
+    assert menu.bracket_view.match_cards["W1"].badge_label.text() == "Complete"
+    assert menu.bracket_view.match_cards["W2"].badge_label.text() == "Table 2"
     assert menu.bracket_view.back_button.text() == "&Back to Menu"
     menu.bracket_view.back_button.click()
     assert menu.menu_page.isVisible()
@@ -2850,12 +2896,16 @@ def test_loaded_double_final_uses_player_ids_for_reset_note(
     save_tournament(path, state)
     with patch("main_menu.QFileDialog.getOpenFileName", return_value=(str(path), "")):
         menu.load_button.click()
-    texts = {
-        item.toPlainText()
-        for item in menu.bracket_view.scene.items()
-        if isinstance(item, QGraphicsTextItem)
-    }
-    assert ("Not needed" if gf_winner == 0 else "If losers' finalist wins F1") in texts
+    reset_card = menu.bracket_view.match_cards["RESET"]
+    if gf_winner == 0:
+        assert reset_card.message_label is not None
+        assert reset_card.message_label.text() == "Not needed"
+        assert reset_card.muted
+    else:
+        assert reset_card.message_label is None
+        assert [label.text() for label in reset_card.player_labels] == ["Same name", "Same name"]
+        assert reset_card.badge_label.text() == "Waiting"
+        assert not reset_card.muted
 
 
 @pytest.mark.parametrize(
@@ -2939,14 +2989,14 @@ def test_full_hd_bracket_text_fits_inside_chip_sized_match_boxes(
     assert view.match_rects
     minimum_card_width = 300
     minimum_font_points = 14
-    for rectangle in view.match_rects.values():
+    for match_id, rectangle in view.match_rects.items():
         assert rectangle.size().toSize() == QSize(384, 164)
         visible_width = view.graphics.mapFromScene(rectangle).boundingRect().width()
         assert visible_width >= minimum_card_width
-        for item in view.scene.items(rectangle):
-            if isinstance(item, QGraphicsTextItem) and rectangle.contains(item.pos()):
-                assert item.font().pointSizeF() >= minimum_font_points
-                assert rectangle.contains(item.sceneBoundingRect())
+        card = view.match_cards[match_id]
+        for label in card.findChildren(QLabel):
+            assert label.font().pointSizeF() >= minimum_font_points
+            assert card.rect().contains(label.geometry())
 
 
 @pytest.mark.parametrize("width, height", [(900, 700), (1920, 1080)])
@@ -2975,27 +3025,27 @@ def test_card_timer_updates_and_freezes_after_result(
     with patch("table_scheduler.time_ns", return_value=1_000_000_000_000):
         state = schedule_tables(TournamentState(draw, draw.names, 1)).state
     view = BracketView()
+    active = state.progress[0]
     with patch("tournament_state.time_ns", return_value=1_065_000_000_000):
         view.show_tournament(state)
-        item, rectangle, _ = view._timer_items[0]
+        card = view.match_cards[active.match_id]
         assert view.summary_label.text().endswith("2 players · 1 table · Duration: 00:01:05")
-        assert item.toPlainText() == "01:05"
-        assert rectangle.contains(item.sceneBoundingRect())
-        active = state.progress[0]
+        assert card.timer_label.text() == "01:05"
+        assert card.rect().contains(card.timer_label.geometry())
         winner = match_players(state, active.match_id)[0]
         assert winner is not None
         finished = record_result(state, active.match_id, winner)
     with patch("tournament_state.time_ns", return_value=2_000_000_000_000):
         view.show_tournament(finished)
         view._refresh_timers()
-        assert view._timer_items[0][0].toPlainText() == "01:05"
+        assert view.match_cards[active.match_id].timer_label.text() == "01:05"
         elapsed = "00:01:05" if format_ == "Single Elimination" else "00:16:40"
         assert view.summary_label.text().endswith(f"Duration: {elapsed}")
         view.show_tournament(state)
-        assert view._timer_items[0][0].toPlainText() == "16:40"
+        assert view.match_cards[active.match_id].timer_label.text() == "16:40"
         assert view.summary_label.text().endswith("Duration: 00:16:40")
     view.show_draw(draw, 1)
-    assert not view._timer_items
+    assert all(card.timer_label.text() == "" for card in view.match_cards.values())
     view._refresh_timers()
     assert "Duration" not in view.summary_label.text()
     view.close()

@@ -96,7 +96,8 @@ class _PodiumPlace(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(_NAME_GAP)
         title = ["Winner", "2nd place", "3rd place"][rank - 1]
-        self.name_label = _label("\n".join(names) if names else "Not awarded")
+        joined = " | ".join(names)
+        self.name_label = _label(joined if names else "Not awarded")
         self.name_label.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom)
         self.name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.name_label.setObjectName("podiumWinnerName" if rank == 1 else f"podiumPlace{rank}")
