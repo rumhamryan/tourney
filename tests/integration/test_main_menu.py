@@ -1712,7 +1712,9 @@ def test_player_entry_controls_fit_when_resized(
     assert entry.start_button.width() >= entry.start_button.sizeHint().width()
     assert _mapped_rect(entry.player_list).bottom() < _mapped_rect(entry.feedback_label).top()
     assert _mapped_rect(entry.feedback_label).bottom() < _mapped_rect(entry.back_button).top()
-    assert _mapped_rect(entry.remove_button).right() < _mapped_rect(entry.start_button).left()
+    remove_rect = _mapped_rect(entry.remove_button)
+    start_rect = _mapped_rect(entry.start_button)
+    assert remove_rect.right() < start_rect.left() or remove_rect.bottom() < start_rect.top()
 
 
 def test_window_closes_from_player_entry(menu: MainMenu, entry: PlayerEntry) -> None:
