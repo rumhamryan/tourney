@@ -320,9 +320,11 @@ class MatchCard(QPushButton):
             else ""
         )
 
-    def apply_scale(self, scale: float, *, fixed_width: bool = False) -> None:
+    def apply_scale(
+        self, scale: float, *, fixed_width: bool = False, card_width: int = CARD_WIDTH
+    ) -> None:
         """Size the card and all child labels for the requested UI scale."""
-        width = round(CARD_WIDTH * scale)
+        width = round(card_width * scale)
         height = round(CARD_HEIGHT * scale)
         if fixed_width:
             self.setFixedSize(width, height)

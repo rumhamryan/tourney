@@ -459,7 +459,10 @@ def _assert_recap_layout(window: MainMenu, view: BracketView | ChipView) -> None
     assert not any(text.startswith("Champion ·") for text in labels)
     layout = view.layout()
     assert layout is not None
-    assert layout.indexOf(view.file_label) == layout.indexOf(view.summary_label) + 1
+    if hasattr(view, "header"):
+        assert layout.indexOf(view.header) == 0
+    else:
+        assert layout.indexOf(view.file_label) == layout.indexOf(view.summary_label) + 1
     splitter = content.findChild(QSplitter)
     assert splitter is not None
     window.resize(1920, 1080)

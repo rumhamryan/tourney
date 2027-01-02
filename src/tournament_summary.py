@@ -45,6 +45,12 @@ class TournamentSummary(QLabel):
             return
         self.refresh()
 
+    def duration_text(self) -> str:
+        """Return just the formatted tournament duration for header stat chips."""
+        if self._start is None:
+            return "Unavailable" if "Duration: Unavailable" in self.text() else "—"
+        return _timer_text(self._start, self._finish, hours=True)
+
     def refresh(self) -> None:
         if self._start is not None:
             duration = _timer_text(self._start, self._finish, hours=True)

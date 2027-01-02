@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
-from PySide6.QtCore import QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QFocusEvent,
@@ -11,12 +11,14 @@ from PySide6.QtGui import (
     QFontMetrics,
     QKeySequence,
     QPainter,
+    QPainterPath,
     QPaintEvent,
     QPen,
     QPixmap,
     QShortcut,
 )
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -30,9 +32,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from theme import THEME
+from theme import THEME, propagate_font
 from ui_icons import FormatIconKind, format_icon_pixmap
-from ui_metrics import BODY_POINT_SIZE, OPERATOR_DIALOG_SCALE
+from ui_metrics import OPERATOR_DIALOG_SCALE
 
 PillVariant = Literal["accent", "hold", "gold", "neutral", "danger"]
 
@@ -317,6 +319,26 @@ class ShortcutButton(QPushButton):
         painter.end()
 
 
+class ThemedComboBox(QComboBox):
+    """QComboBox that paints a crisp vector down-chevron matching the Felt Emerald theme."""
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        cx = self.width() - 14.0
+        cy = self.height() / 2.0
+        pen = QPen(QColor(THEME.text_muted if self.isEnabled() else THEME.text_dim), 1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        path = QPainterPath(QPointF(cx - 4.0, cy - 2.0))
+        path.lineTo(QPointF(cx, cy + 2.5))
+        path.lineTo(QPointF(cx + 4.0, cy - 2.0))
+        painter.drawPath(path)
+        painter.end()
+
+
 class PillBadge(QLabel):
     """Compact rounded status or category pill."""
 
@@ -395,11 +417,25 @@ class SurfacePanel(QFrame):
         root.addLayout(self.body_layout, 1)
 
 
+class _SyncedFileLabel(QLabel):
+    """Hidden label that mirrors full file text while updating the compact header chip."""
+
+    def __init__(self, header: "TournamentHeader") -> None:
+        super().__init__("")
+        self._header = header
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self._header.set_file_display(text)
+
+
 class TournamentHeader(QWidget):
     """Consolidated top bar shared across Chip Tournament and Elimination Bracket views."""
 
     def __init__(self, title: str) -> None:
         super().__init__()
+        self.file_label = _SyncedFileLabel(self)
+        self.file_label.hide()
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
@@ -529,6 +565,129 @@ class FooterToolbar(QWidget):
         return legend
 
 
+_ACCENT_SOFT_COLOR = QColor(34, 197, 94, 31)
+_ACCENT_BORDER_COLOR = QColor(34, 197, 94, 140)
+
+
+class _DialogHeaderBar(QFrame):
+    """Painted Match ID + green Table N pill header strip for WinnerDialog."""
+
+    def __init__(self, match_label: str, table_text: str) -> None:
+        super().__init__()
+        self._match_label = match_label
+        self._table_text = table_text
+        self.setObjectName("dialogHeader")
+        self.setFixedHeight(52)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = QFont(self.font())
+        font.setBold(True)
+        font.setPointSizeF(max(11.0, self.font().pointSizeF() * 0.62))
+        metrics = QFontMetrics(font)
+        painter.setFont(font)
+
+        pill_h = float(metrics.height() + 10)
+        y = (self.height() - pill_h) / 2.0
+        id_w = float(metrics.horizontalAdvance(self._match_label) + 20)
+        id_rect = QRectF(20.0, y, id_w, pill_h)
+        painter.setBrush(QColor(THEME.button_bg))
+        painter.setPen(QPen(QColor(THEME.border), 1.0))
+        painter.drawRoundedRect(id_rect, 6.0, 6.0)
+        painter.setPen(QColor(THEME.text))
+        painter.drawText(id_rect, Qt.AlignmentFlag.AlignCenter, self._match_label)
+
+        if self._table_text:
+            self._paint_table_pill(painter, metrics, 20.0 + id_w + 10.0, y, pill_h)
+        painter.end()
+
+    def _paint_table_pill(
+        self, painter: QPainter, metrics: QFontMetrics, x: float, y: float, pill_h: float
+    ) -> None:
+        dot_space = 14.0
+        tbl_w = float(metrics.horizontalAdvance(self._table_text) + 20) + dot_space
+        tbl_rect = QRectF(x, y, tbl_w, pill_h)
+        painter.setBrush(_ACCENT_SOFT_COLOR)
+        painter.setPen(QPen(_ACCENT_BORDER_COLOR, 1.0))
+        painter.drawRoundedRect(tbl_rect, pill_h / 2.0, pill_h / 2.0)
+        dot_r = 3.5
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(THEME.accent))
+        painter.drawEllipse(QRectF(x + 11.0, y + pill_h / 2.0 - dot_r, dot_r * 2, dot_r * 2))
+        painter.setPen(QColor(THEME.winner_green))
+        text_rect = QRectF(x + 10.0 + dot_space, y, tbl_w - 18.0 - dot_space, pill_h)
+        painter.drawText(
+            text_rect,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            self._table_text,
+        )
+
+
+class _VsDivider(QWidget):
+    """Subtle horizontal hairline with centered 'VS' label."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFixedHeight(22)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = QFont(self.font())
+        font.setBold(True)
+        font.setPointSizeF(max(9.0, self.font().pointSizeF() * 0.55))
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+        text_w = metrics.horizontalAdvance("VS")
+        mid_y = self.height() // 2
+        cx = self.width() // 2
+        gap = text_w // 2 + 12
+        painter.setPen(QPen(QColor(THEME.border), 1.0))
+        painter.drawLine(4, mid_y, max(4, cx - gap), mid_y)
+        painter.drawLine(min(self.width() - 4, cx + gap), mid_y, self.width() - 4, mid_y)
+        painter.setPen(QColor(THEME.text_dim))
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "VS")
+        painter.end()
+
+
+class _WinnerChoiceButton(QPushButton):
+    """Player selection card that highlights emerald on hover or keyboard Tab focus only."""
+
+    _KEYBOARD_REASONS = frozenset(
+        {
+            Qt.FocusReason.TabFocusReason,
+            Qt.FocusReason.BacktabFocusReason,
+            Qt.FocusReason.ShortcutFocusReason,
+        }
+    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("winnerChoiceButton")
+        self.setProperty("keyboardFocus", False)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def _set_keyboard_focus(self, active: bool) -> None:
+        if bool(self.property("keyboardFocus")) == active:
+            return
+        self.setProperty("keyboardFocus", active)
+        style = self.style()
+        if style is not None:
+            style.unpolish(self)
+            style.polish(self)
+        self.update()
+
+    def focusInEvent(self, event: QFocusEvent) -> None:
+        super().focusInEvent(event)
+        self._set_keyboard_focus(event.reason() in self._KEYBOARD_REASONS)
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        super().focusOutEvent(event)
+        self._set_keyboard_focus(False)
+
+
 class WinnerDialog(QDialog):
     """Shared styled winner picker with Match ID / Table pill header and two tactile cards."""
 
@@ -553,61 +712,31 @@ class WinnerDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        root.addWidget(self._build_header(match_label, table_text))
+        self._header_bar = _DialogHeaderBar(match_label, table_text)
+        root.addWidget(self._header_bar)
+        self._body_layout = self._build_body(choices)
+        root.addLayout(self._body_layout)
+        self.setTabOrder(self.winner_buttons[0], self.winner_buttons[1])
+        self._enlarge()
 
+    def _build_body(self, choices: tuple[tuple[str, int], tuple[str, int]]) -> QVBoxLayout:
         body = QVBoxLayout()
         body.setContentsMargins(20, 16, 20, 20)
         body.setSpacing(12)
         self.prompt_label = QLabel("Select the winner.")
         self.prompt_label.setTextFormat(Qt.TextFormat.PlainText)
         body.addWidget(self.prompt_label)
-
         first, second = choices
         first_button = self._choice_button(first[0], first[1])
         second_button = self._choice_button(second[0], second[1])
         self.winner_buttons.extend([first_button, second_button])
         body.addWidget(first_button)
-        body.addLayout(self._vs_divider())
+        body.addWidget(_VsDivider())
         body.addWidget(second_button)
-        root.addLayout(body)
-        self._body_layout = body
-        self.setTabOrder(first_button, second_button)
-        self._enlarge()
-
-    @staticmethod
-    def _build_header(match_label: str, table_text: str) -> QFrame:
-        header = QFrame()
-        header.setObjectName("dialogHeader")
-        layout = QHBoxLayout(header)
-        layout.setContentsMargins(20, 12, 20, 12)
-        layout.setSpacing(8)
-        layout.addWidget(PillBadge(match_label, "neutral"))
-        if table_text:
-            layout.addWidget(PillBadge(f"● {table_text}", "accent"))
-        layout.addStretch()
-        return header
-
-    @staticmethod
-    def _vs_divider() -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setContentsMargins(4, 0, 4, 0)
-        row.setSpacing(10)
-        vs = QLabel("VS")
-        vs.setObjectName("mutedLabel")
-        vs.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        font = QFont(vs.font())
-        font.setPointSizeF(max(9.0, BODY_POINT_SIZE * 0.7))
-        font.setBold(True)
-        vs.setFont(font)
-        row.addWidget(section_divider(), 1)
-        row.addWidget(vs)
-        row.addWidget(section_divider(), 1)
-        return row
+        return body
 
     def _choice_button(self, label: str, player_index: int) -> QPushButton:
-        button = QPushButton()
-        button.setObjectName("winnerChoiceButton")
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button = _WinnerChoiceButton()
         button.setText(
             QFontMetrics(button.font())
             .elidedText(label, Qt.TextElideMode.ElideRight, 520)
@@ -631,10 +760,10 @@ class WinnerDialog(QDialog):
         )
         font = QFont(self.font())
         font.setPointSizeF(font.pointSizeF() * OPERATOR_DIALOG_SCALE)
-        self.setFont(font)
-        self.prompt_label.setFont(font)
+        propagate_font(self, font)
+        self._header_bar.setFont(font)
+        self._header_bar.setFixedHeight(round(44 * OPERATOR_DIALOG_SCALE))
         for button in self.winner_buttons:
-            button.setFont(font)
             button.setMinimumHeight(round(button.minimumHeight() * OPERATOR_DIALOG_SCALE))
             text = QFontMetrics(button.font()).elidedText(
                 button.accessibleName(),

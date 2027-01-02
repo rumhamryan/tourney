@@ -1,24 +1,41 @@
 """A live chip leaderboard beside a responsive grid of round matchups."""
 
-from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QModelIndex,
+    QObject,
+    QPersistentModelIndex,
+    QRectF,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QAction,
     QColor,
     QFont,
     QFontMetrics,
     QKeySequence,
+    QPainter,
+    QPen,
     QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QDialog,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QPushButton,
     QScrollArea,
     QSplitter,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -44,80 +61,207 @@ from match_card import (
     forfeit_red,
     muted_text,
 )
-from theme import propagate_font
+from theme import THEME
 from tournament_summary import TournamentSummary
 from ui_metrics import (
     BODY_POINT_SIZE,
     BUTTON_HEIGHT,
-    CARD_WIDTH,
+    CHIP_CARD_WIDTH,
     LAYOUT_SPACING,
-    OPERATOR_DIALOG_SCALE,
     PAGE_MARGIN,
     PAGE_TITLE_POINT_SIZE,
 )
+from ui_widgets import (
+    FooterToolbar,
+    PillBadge,
+    ShortcutButton,
+    SurfacePanel,
+    ThemedComboBox,
+    TournamentHeader,
+    WinnerDialog,
+)
+
+_MAX_WIDGET_HEIGHT = 16_777_215
+_COMPLETED_TOP_MARGIN = 6
+_LEADERBOARD_ROW_HEIGHT = 38
+
+_RANK_ROLE = Qt.ItemDataRole.UserRole + 1
+_CHIPS_ROLE = Qt.ItemDataRole.UserRole + 2
+_LEADER_ROLE = Qt.ItemDataRole.UserRole + 3
+_STATUS_ROLE = Qt.ItemDataRole.UserRole + 4
+_RAW_NAME_ROLE = Qt.ItemDataRole.UserRole + 5
+
+_GOLD_PILL_BG = QColor(234, 179, 8, 36)
+_GOLD_PILL_BORDER = QColor(234, 179, 8, 90)
+_HOLD_PILL_BG = QColor(250, 204, 21, 33)
+_DANGER_PILL_BG = QColor(248, 113, 113, 33)
+
+_STATUS_BADGES: dict[str, tuple[str, QColor, str]] = {
+    "hold": ("Hold", _HOLD_PILL_BG, THEME.hold_accent),
+    "eliminated": ("Out", _DANGER_PILL_BG, THEME.forfeit_red),
+    "withdrawn": ("Withdrawn", _DANGER_PILL_BG, THEME.forfeit_red),
+    "bye": ("Bye", QColor(THEME.button_bg), THEME.text_muted),
+}
 
 
-class _ResultDialog(QDialog):
+class _ResultDialog(WinnerDialog):
     def __init__(self, state: ChipTournament, match: ChipMatch, parent: QWidget) -> None:
-        super().__init__(parent)
-        self.winner_index: int | None = None
-        self.setWindowTitle(f"Record Result · {match.identifier} · Table {match.table_number}")
-        self.setMinimumWidth(480)
-        self.winner_buttons: list[QPushButton] = []
-        layout = QVBoxLayout(self)
-        layout.addWidget(card_label("Select the winner."))
         names = [state.players[index].name for index in match.players]
-        for index, name, position in zip(
-            match.players, names, ["Top player", "Bottom player"], strict=True
-        ):
-            label = f"{position}: {name}" if names[0] == names[1] else name
-            button = self._winner_button(label, index)
-            layout.addWidget(button)
-            self.winner_buttons.append(button)
-        self.setTabOrder(self.winner_buttons[0], self.winner_buttons[1])
-        self._enlarge()
-
-    def _enlarge(self) -> None:
-        layout = self.layout()
-        assert layout is not None
-        original = self.sizeHint().expandedTo(self.minimumSize())
-        self.setMinimumSize(
-            round(original.width() * OPERATOR_DIALOG_SCALE),
-            round(original.height() * OPERATOR_DIALOG_SCALE),
+        labels = [
+            f"{position}: {name}" if names[0] == names[1] else name
+            for name, position in zip(names, ("Top player", "Bottom player"), strict=True)
+        ]
+        super().__init__(
+            match_label=match.identifier,
+            table_number=match.table_number,
+            choices=((labels[0], match.players[0]), (labels[1], match.players[1])),
+            parent=parent,
         )
-        font = QFont(self.font())
-        font.setPointSizeF(font.pointSizeF() * OPERATOR_DIALOG_SCALE)
-        propagate_font(self, font)
-        margins = layout.contentsMargins()
-        layout.setContentsMargins(
-            round(margins.left() * OPERATOR_DIALOG_SCALE),
-            round(margins.top() * OPERATOR_DIALOG_SCALE),
-            round(margins.right() * OPERATOR_DIALOG_SCALE),
-            round(margins.bottom() * OPERATOR_DIALOG_SCALE),
+
+    @property
+    def winner_index(self) -> int | None:
+        return self.selected_player
+
+
+class _LeaderboardDelegate(QStyledItemDelegate):
+    """Paint ranked player rows with status mini-pills and leader-highlighted chip badges."""
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        if option.widget is None:
+            super().paint(painter, option, index)
+            return
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        item.text = ""
+        option.widget.style().drawControl(
+            QStyle.ControlElement.CE_ItemViewItem, item, painter, item.widget
         )
-        layout.setSpacing(round(layout.spacing() * OPERATOR_DIALOG_SCALE))
-        for button in self.winner_buttons:
-            button.setMinimumHeight(round(button.minimumHeight() * OPERATOR_DIALOG_SCALE))
-            text = QFontMetrics(button.font()).elidedText(
-                button.accessibleName(),
-                Qt.TextElideMode.ElideRight,
-                round(520 * OPERATOR_DIALOG_SCALE),
-            )
-            button.setText(text.replace("&", "&&"))
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if index.column() == 0:
+            self._paint_player(painter, item, index)
+        else:
+            self._paint_chips(painter, item, index)
+        painter.restore()
 
-    def _winner_button(self, label: str, index: int) -> QPushButton:
-        button = QPushButton()
-        text = QFontMetrics(button.font()).elidedText(label, Qt.TextElideMode.ElideRight, 520)
-        button.setText(text.replace("&", "&&"))
-        button.setAccessibleName(label)
-        button.setMinimumHeight(48)
-        configure_keyboard_button(button)
-        button.clicked.connect(lambda: self._choose(index))
-        return button
+    def _paint_player(
+        self,
+        painter: QPainter,
+        item: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        rank = index.data(_RANK_ROLE)
+        raw_name = index.data(_RAW_NAME_ROLE) or ""
+        status = index.data(_STATUS_ROLE) or "active"
+        inactive = status in {"eliminated", "withdrawn"}
 
-    def _choose(self, index: int) -> None:
-        self.winner_index = index
-        self.accept()
+        rect = item.rect.adjusted(10, 0, -6, 0)
+        rank_font = QFont(item.font)
+        rank_font.setPointSizeF(max(9.0, item.font.pointSizeF() * 0.78))
+        rank_w = max(20, QFontMetrics(rank_font).horizontalAdvance("64") + 4)
+        painter.setFont(rank_font)
+        painter.setPen(QColor(THEME.text_dim))
+        painter.drawText(
+            rect.adjusted(0, 0, -(rect.width() - rank_w), 0),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            str(rank) if rank is not None else "",
+        )
+
+        badge_spec = _STATUS_BADGES.get(status)
+        badge_w = self._measure_badge(item.font, badge_spec[0]) if badge_spec else 0
+        name_x = rect.left() + rank_w + 10
+        avail_w = max(0, rect.right() - name_x - (badge_w + 8 if badge_w else 0))
+
+        name_font = QFont(item.font)
+        name_font.setStrikeOut(inactive)
+        metrics = QFontMetrics(name_font)
+        elided = metrics.elidedText(str(raw_name), Qt.TextElideMode.ElideRight, avail_w)
+        painter.setFont(name_font)
+        painter.setPen(QColor(THEME.text_dim if inactive else THEME.text))
+        painter.drawText(
+            QRectF(float(name_x), float(rect.top()), float(avail_w), float(rect.height())),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            elided,
+        )
+
+        if badge_spec:
+            pill_x = name_x + metrics.horizontalAdvance(elided) + 8
+            self._draw_status_badge(painter, item.font, pill_x, rect, badge_spec)
+
+    @staticmethod
+    def _measure_badge(base_font: QFont, text: str) -> int:
+        font = QFont(base_font)
+        font.setPointSizeF(max(8.5, base_font.pointSizeF() * 0.70))
+        font.setBold(True)
+        return QFontMetrics(font).horizontalAdvance(text) + 12
+
+    @staticmethod
+    def _draw_status_badge(
+        painter: QPainter,
+        base_font: QFont,
+        x: int,
+        rect: object,
+        spec: tuple[str, QColor, str],
+    ) -> None:
+        assert isinstance(rect, QRectF) or hasattr(rect, "center")
+        label, fill, fg = spec
+        font = QFont(base_font)
+        font.setPointSizeF(max(8.5, base_font.pointSizeF() * 0.70))
+        font.setBold(True)
+        metrics = QFontMetrics(font)
+        pill_w = float(metrics.horizontalAdvance(label) + 12)
+        pill_h = float(metrics.height() + 4)
+        cy = float(rect.center().y())
+        pill_rect = QRectF(float(x), cy - pill_h / 2.0, pill_w, pill_h)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        painter.drawRoundedRect(pill_rect, 4.0, 4.0)
+        painter.setFont(font)
+        painter.setPen(QColor(fg))
+        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, label)
+
+    @staticmethod
+    def _paint_chips(
+        painter: QPainter,
+        item: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        chips = index.data(_CHIPS_ROLE)
+        is_leader = bool(index.data(_LEADER_ROLE))
+        text = str(chips) if chips is not None else "0"
+        chip_font = QFont(item.font)
+        chip_font.setBold(True)
+        chip_font.setPointSizeF(max(9.0, item.font.pointSizeF() * 0.80))
+        metrics = QFontMetrics(chip_font)
+        pill_w = float(max(30, metrics.horizontalAdvance(text) + 16))
+        pill_h = float(metrics.height() + 6)
+        pill_rect = QRectF(
+            float(item.rect.right() - 10) - pill_w,
+            float(item.rect.center().y()) - pill_h / 2.0,
+            pill_w,
+            pill_h,
+        )
+        if not chips:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(THEME.border), 1.0))
+            fg = THEME.text_dim
+        elif is_leader:
+            painter.setBrush(_GOLD_PILL_BG)
+            painter.setPen(QPen(_GOLD_PILL_BORDER, 1.0))
+            fg = THEME.gold
+        else:
+            painter.setBrush(QColor(THEME.button_bg))
+            painter.setPen(QPen(QColor(THEME.border), 1.0))
+            fg = THEME.text
+        painter.drawRoundedRect(pill_rect, pill_h / 2.0, pill_h / 2.0)
+        painter.setFont(chip_font)
+        painter.setPen(QColor(fg))
+        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, text)
 
 
 def _chip_held_players(state: ChipTournament, match: ChipMatch) -> tuple[int, ...]:
@@ -166,10 +310,6 @@ def _chip_card_data(state: ChipTournament, match: ChipMatch) -> MatchCardData:
         finalized=False,
         held_players=held_players,
     )
-
-
-_MAX_WIDGET_HEIGHT = 16_777_215
-_COMPLETED_TOP_MARGIN = 6
 
 
 def _is_completed_match(match: ChipMatch) -> bool:
@@ -248,91 +388,99 @@ class ChipView(QWidget):
         self._hold_blink.timeout.connect(self._toggle_hold_color)
         self._scale = 1.0
         self._columns = 1
-        self.title_label = card_label("Chip Tournament", bold=True)
+        self._row_height = round(_LEADERBOARD_ROW_HEIGHT * 0.75)
+
+        self.header = TournamentHeader("Chip Tournament")
+        self.title_label = self.header.title_label
+        self.file_label = self.header.file_label
         self.summary_label = TournamentSummary()
+        self.summary_label.hide()
         self.status_label = card_label("")
-        self.file_label = card_label("")
-        self.file_label.setWordWrap(True)
-        self.status_label.setWordWrap(True)
-        self.back_button = QPushButton("&Back to Menu")
-        self.players_button = QPushButton("&Players…")
-        self.players_button.setToolTip(
-            "View players, put someone on hold, or withdraw an active participant."
-        )
-        self.players_button.clicked.connect(self.players_requested.emit)
-        self.undo_button = QPushButton("&Undo Last Action")
-        self.undo_button.setEnabled(False)
-        self.undo_button.setToolTip("No recorded actions to undo yet.")
-        self.undo_button.clicked.connect(self.undo_requested.emit)
-        self.back_button.clicked.connect(self.back_requested.emit)
+        self.status_label.hide()
+
+        self._build_action_buttons()
         self._build_layout()
         self._connect_keyboard()
         self._clock = QTimer(self)
         self._clock.timeout.connect(self._refresh_timers)
         self._clock.start(250)
 
+    def _build_action_buttons(self) -> None:
+        self.undo_button = ShortcutButton("&Undo Last Action", "Ctrl+Z")
+        self.undo_button.setEnabled(False)
+        self.undo_button.setToolTip("No recorded actions to undo yet.")
+        self.undo_button.clicked.connect(self.undo_requested.emit)
+        self.players_button = QPushButton("&Players…")
+        self.players_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.players_button.setToolTip(
+            "View players, put someone on hold, or withdraw an active participant."
+        )
+        self.players_button.clicked.connect(self.players_requested.emit)
+        self.back_button = QPushButton("&Back to Menu")
+        self.back_button.setObjectName("ghostButton")
+        self.back_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_button.clicked.connect(self.back_requested.emit)
+
     def _refresh_timers(self) -> None:
         self.summary_label.refresh()
+        self.header.duration_chip.set_value(self.summary_label.duration_text())
         for card in self.match_cards.values():
             card.refresh_timer()
 
     def _build_layout(self) -> None:
         self._layout = QVBoxLayout(self)
-        self._layout.addWidget(self.title_label)
-        self._layout.addWidget(self.summary_label)
-        self._layout.addWidget(self.file_label)
-        self._layout.addWidget(self.status_label)
+        self._layout.addWidget(self.header)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self._build_leaderboard()
         self._build_matches()
         self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 3)
-        self.splitter.setSizes([350, 1050])
+        self.splitter.setStretchFactor(1, 4)
+        self.splitter.setSizes([300, 1200])
         self._layout.addWidget(self.splitter, 1)
         self.recap = ChipRecapView()
         self.recap.hide()
         self._layout.addWidget(self.recap, 1)
-        footer = QHBoxLayout()
-        footer.addWidget(self.undo_button)
-        footer.addWidget(self.players_button)
-        footer.addWidget(self.back_button)
-        self._layout.addLayout(footer)
+        self.footer = FooterToolbar()
+        self.footer.left_layout.addWidget(self.undo_button)
+        self.footer.left_layout.addWidget(self.players_button)
+        self.footer.right_layout.addWidget(self.back_button)
+        self._layout.addWidget(self.footer)
 
     def _build_leaderboard(self) -> None:
-        self.leaderboard_pane = QWidget()
-        layout = QVBoxLayout(self.leaderboard_pane)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self.leaderboard_title = card_label("Leaderboard", bold=True)
-        layout.addWidget(self.leaderboard_title)
+        self.leaderboard_pane = SurfacePanel("Leaderboard", right_text="Chips")
         self.leaderboard = QTreeWidget()
+        self.leaderboard.setObjectName("surfaceTree")
         self.leaderboard.setAccessibleName("Current chip leaderboard")
         self.leaderboard.setColumnCount(2)
         self.leaderboard.setHeaderLabels(["Player", "Chips"])
+        self.leaderboard.setHeaderHidden(True)
         self.leaderboard.setRootIsDecorated(False)
         self.leaderboard.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.leaderboard.header().setStretchLastSection(False)
         self.leaderboard.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.leaderboard.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        layout.addWidget(self.leaderboard, 1)
+        self.leaderboard.setItemDelegate(_LeaderboardDelegate(self.leaderboard))
+        self.leaderboard_pane.body_layout.addWidget(self.leaderboard, 1)
+
+        self._bye_footer = QFrame()
+        self._bye_footer.setObjectName("surfaceFooter")
+        bye_layout = QHBoxLayout(self._bye_footer)
+        bye_layout.setContentsMargins(14, 9, 14, 9)
         self.bye_label = card_label("")
+        self.bye_label.setObjectName("subtitleLabel")
         self.bye_label.setWordWrap(True)
-        layout.addWidget(self.bye_label)
+        bye_layout.addWidget(self.bye_label, 1)
+        self._bye_footer.hide()
+        self.leaderboard_pane.body_layout.addWidget(self._bye_footer)
         self.splitter.addWidget(self.leaderboard_pane)
 
     def _build_matches(self) -> None:
         pane = QWidget()
         layout = QVBoxLayout(pane)
-        layout.setContentsMargins(0, 0, 0, 0)
-        header = QHBoxLayout()
-        header.addWidget(card_label("Matchups", bold=True))
-        header.addStretch()
-        self.round_selector = QComboBox()
-        self.round_selector.setAccessibleName("Matchup round")
-        self.round_selector.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.round_selector.currentIndexChanged.connect(self._show_matches)
-        header.addWidget(self.round_selector)
-        layout.addLayout(header)
+        layout.setContentsMargins(8, 0, 0, 0)
+        layout.setSpacing(10)
+        layout.addLayout(self._build_matches_header())
         self.match_splitter = QSplitter(Qt.Orientation.Vertical)
         self.match_splitter.setChildrenCollapsible(False)
         self.match_scroll = QScrollArea()
@@ -351,6 +499,24 @@ class ChipView(QWidget):
         layout.addWidget(self.match_splitter, 1)
         self.splitter.addWidget(pane)
 
+    def _build_matches_header(self) -> QHBoxLayout:
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(10)
+        matchups_heading = card_label("Matchups", bold=True)
+        matchups_heading.setObjectName("sectionHeading")
+        header.addWidget(matchups_heading)
+        self._remaining_pill = PillBadge("", "neutral")
+        self._remaining_pill.hide()
+        header.addWidget(self._remaining_pill)
+        header.addStretch()
+        self.round_selector = ThemedComboBox()
+        self.round_selector.setAccessibleName("Matchup round")
+        self.round_selector.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.round_selector.currentIndexChanged.connect(self._show_matches)
+        header.addWidget(self.round_selector)
+        return header
+
     def _build_completed_pane(self) -> None:
         self._showing_current = True
         self._completed_collapsed = False
@@ -358,31 +524,34 @@ class ChipView(QWidget):
         self._current_newest_first = True
         self._previous_newest_first = False
         self._completed_matches: list[tuple[int, ChipMatch]] = []
-        self.completed_pane = QWidget()
-        self._completed_layout = QVBoxLayout(self.completed_pane)
-        self._completed_layout.setContentsMargins(0, _COMPLETED_TOP_MARGIN, 0, 0)
-        self._completed_layout.setSpacing(6)
-        self._completed_layout.addLayout(self._build_completed_header())
+        self.completed_pane = SurfacePanel()
+        self._completed_layout = self.completed_pane.body_layout
+        self._completed_layout.setContentsMargins(0, 0, 0, 0)
+        self._completed_layout.setSpacing(0)
+        self._completed_header_bar = QFrame()
+        self._completed_header_bar.setObjectName("surfaceHeader")
+        self._completed_header_bar.setLayout(self._build_completed_header())
+        self._completed_layout.addWidget(self._completed_header_bar)
         self.completed_table = self._build_completed_table()
         self._completed_layout.addWidget(self.completed_table, 1)
         self.completed_pane.hide()
 
     def _build_completed_header(self) -> QHBoxLayout:
         header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
+        header.setContentsMargins(12, 6, 12, 6)
+        header.setSpacing(8)
         self.completed_toggle = QPushButton()
+        self.completed_toggle.setObjectName("completedToggle")
         self.completed_toggle.setFlat(True)
         self.completed_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.completed_toggle.setStyleSheet(
-            "QPushButton { text-align: left; border: none; padding: 2px 0px; }"
-        )
         self.completed_toggle.clicked.connect(self._toggle_completed_pane)
         header.addWidget(self.completed_toggle)
         self.completed_heading = card_label("", bold=True)
+        self.completed_heading.setObjectName("sectionHeading")
         self.completed_heading.hide()
         header.addWidget(self.completed_heading)
         header.addStretch(1)
-        self.completed_sort = QComboBox()
+        self.completed_sort = ThemedComboBox()
         self.completed_sort.setAccessibleName("Completed match sort order")
         self.completed_sort.setToolTip("Sort completed matches by finish time.")
         self.completed_sort.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
@@ -394,6 +563,7 @@ class ChipView(QWidget):
     @staticmethod
     def _build_completed_table() -> QTreeWidget:
         table = QTreeWidget()
+        table.setObjectName("surfaceTree")
         table.setAccessibleName("Completed matches this round")
         table.setColumnCount(4)
         table.setHeaderLabels(["Match", "Players", "Result", "Duration"])
@@ -431,28 +601,36 @@ class ChipView(QWidget):
         font = QFont(self.font())
         font.setPointSizeF(BODY_POINT_SIZE * scale)
         self.setFont(font)
-        font.setPointSizeF(PAGE_TITLE_POINT_SIZE * scale)
-        font.setBold(True)
-        self.title_label.setFont(font)
+        title_font = QFont(font)
+        title_font.setPointSizeF(PAGE_TITLE_POINT_SIZE * scale)
+        title_font.setBold(True)
+        self.title_label.setFont(title_font)
         margin = round(PAGE_MARGIN * scale)
         self._layout.setContentsMargins(margin, margin, margin, margin)
         self._layout.setSpacing(round(LAYOUT_SPACING * scale))
-        self.leaderboard_pane.setMinimumWidth(round(240 * scale))
-        self.leaderboard_title.setMinimumHeight(self.round_selector.sizeHint().height())
-        self.match_scroll.setMinimumWidth(round(400 * scale))
-        for button in [self.undo_button, self.players_button, self.back_button]:
-            button.setMinimumHeight(round(BUTTON_HEIGHT * scale))
-        completed_font = QFont(self.font())
-        completed_font.setPointSizeF(BODY_POINT_SIZE * scale)
+        self.leaderboard_pane.setMinimumWidth(round(230 * scale))
+        self.match_scroll.setMinimumWidth(round(360 * scale))
+        btn_h = round(BUTTON_HEIGHT * scale * 0.85)
+        for button in (self.undo_button, self.players_button, self.back_button):
+            button.setMinimumHeight(btn_h)
+        completed_font = QFont(font)
         completed_font.setBold(True)
         self.completed_toggle.setFont(completed_font)
         self.completed_heading.setFont(completed_font)
         self.completed_table.setMinimumHeight(round(100 * scale))
+        self._row_height = round(_LEADERBOARD_ROW_HEIGHT * scale)
+        self._size_leaderboard_rows()
         if self._showing_current and self._completed_collapsed:
             self.completed_pane.setMaximumHeight(self._collapsed_completed_height())
         for card in self.match_cards.values():
-            card.apply_scale(scale)
+            card.apply_scale(scale, card_width=CHIP_CARD_WIDTH)
         self._reflow()
+
+    def _size_leaderboard_rows(self) -> None:
+        for row in range(self.leaderboard.topLevelItemCount()):
+            item = self.leaderboard.topLevelItem(row)
+            if item is not None:
+                item.setSizeHint(0, QSize(0, self._row_height))
 
     def show_tournament(self, state: ChipTournament) -> None:
         """Update live standings and open the current round of matchups."""
@@ -469,6 +647,7 @@ class ChipView(QWidget):
             finished=finished,
         )
         self.status_label.setText(self._status_text(state))
+        self._update_header_chips(state, finished=finished)
         self._show_leaderboard(state)
         with QSignalBlocker(self.round_selector):
             self.round_selector.clear()
@@ -479,9 +658,27 @@ class ChipView(QWidget):
         self._show_matches(0, preserve_scroll=True)
         self.splitter.setVisible(not finished)
         self.recap.setVisible(finished)
-        self.status_label.setVisible(not finished)
         if finished:
             self.recap.show_tournament(state)
+
+    def _update_header_chips(self, state: ChipTournament, *, finished: bool) -> None:
+        round_ = state.rounds[-1]
+        total = len(state.players)
+        remaining = sum(player.chips > 0 for player in state.players)
+        held = sum(player.on_hold for player in state.players)
+        if finished:
+            self.header.set_primary_pill("Final Results", "gold")
+            self.header.set_hold_pill("")
+            self.header.players_chip.set_value(str(total))
+            self.header.tables_chip.set_value(str(state.table_count))
+        else:
+            self.header.set_primary_pill(f"Round {round_.number}", "accent")
+            noun = "player" if held == 1 else "players"
+            self.header.set_hold_pill(f"{held} {noun} on hold" if held else "")
+            self.header.players_chip.set_value(f"{remaining} / {total}")
+            active_tables = sum(match.table_number is not None for match in round_.matches)
+            self.header.tables_chip.set_value(f"{active_tables} / {state.table_count}")
+        self.header.duration_chip.set_value(self.summary_label.duration_text())
 
     @staticmethod
     def _status_text(state: ChipTournament) -> str:
@@ -501,24 +698,34 @@ class ChipView(QWidget):
     def _show_leaderboard(self, state: ChipTournament) -> None:
         self.leaderboard.clear()
         ordered = sorted(range(len(state.players)), key=lambda index: -state.players[index].chips)
-        for index in ordered:
+        max_chips = max((player.chips for player in state.players), default=0)
+        current_bye = state.rounds[-1].bye_index
+        for rank, index in enumerate(ordered, 1):
             player = state.players[index]
             if player.withdrawn_round is not None:
-                name = f"{player.name} · Withdrawn"
+                name, status = f"{player.name} · Withdrawn", "withdrawn"
             elif player.chips == 0:
-                name = f"{player.name} · Eliminated"
+                name, status = f"{player.name} · Eliminated", "eliminated"
             elif player.on_hold:
-                name = f"{player.name} · On hold"
+                name, status = f"{player.name} · On hold", "hold"
+            elif index == current_bye:
+                name, status = player.name, "bye"
             else:
-                name = player.name
+                name, status = player.name, "active"
             item = QTreeWidgetItem([name, str(player.chips)])
             item.setData(0, Qt.ItemDataRole.UserRole, index)
+            item.setData(0, _RANK_ROLE, rank)
+            item.setData(0, _RAW_NAME_ROLE, player.name)
+            item.setData(0, _STATUS_ROLE, status)
+            item.setData(1, _CHIPS_ROLE, player.chips)
+            item.setData(1, _LEADER_ROLE, player.chips > 0 and player.chips == max_chips)
             item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             if player.chips == 0:
                 brush = self.palette().placeholderText()
                 item.setForeground(0, brush)
                 item.setForeground(1, brush)
             self.leaderboard.addTopLevelItem(item)
+        self._size_leaderboard_rows()
 
     def _show_matches(self, index: int, *, preserve_scroll: bool = False) -> None:
         state = self.tournament
@@ -529,7 +736,9 @@ class ChipView(QWidget):
         self.match_scroll.setAccessibleName(f"Round {round_.number} matchups")
         bye = round_.bye_index
         bye_title = "Bye this round" if current else f"Round {round_.number} bye"
-        self.bye_label.setText(f"{bye_title}: {state.players[bye].name}" if bye is not None else "")
+        bye_text = f"{bye_title}: {state.players[bye].name}" if bye is not None else ""
+        self.bye_label.setText(bye_text)
+        self._bye_footer.setVisible(bool(bye_text))
         position = self.match_scroll.verticalScrollBar().value() if preserve_scroll else 0
         for card in self.match_cards.values():
             self._grid.removeWidget(card)
@@ -542,9 +751,14 @@ class ChipView(QWidget):
             if not current or _is_completed_match(match):
                 completed.append((match_position, match))
                 continue
-            card = MatchCard(_chip_card_data(state, match), self._match_content)
+            card = MatchCard(
+                _chip_card_data(state, match), self._match_content, palette=self.palette()
+            )
             self._connect_card(card, match)
             self.match_cards[match.identifier] = card
+        active_count = len(self.match_cards)
+        self._remaining_pill.setText(f"{active_count} remaining")
+        self._remaining_pill.setVisible(current and active_count > 0)
         self._populate_completed(state, completed, round_number=round_.number, current=current)
         self._sync_hold_blink()
         self._apply_scale(self._scale)
@@ -594,7 +808,6 @@ class ChipView(QWidget):
             self._render_completed_rows(self.tournament)
 
     def _sync_completed_chrome(self, round_number: int, count: int, *, current: bool) -> None:
-        self._completed_layout.setContentsMargins(0, _COMPLETED_TOP_MARGIN if current else 0, 0, 0)
         self.completed_toggle.setVisible(current)
         self.completed_heading.setVisible(not current)
         newest_first = self._current_newest_first if current else self._previous_newest_first
@@ -617,7 +830,7 @@ class ChipView(QWidget):
         self.completed_pane.setMaximumHeight(_MAX_WIDGET_HEIGHT)
 
     def _collapsed_completed_height(self) -> int:
-        return self.completed_toggle.sizeHint().height() + _COMPLETED_TOP_MARGIN
+        return self._completed_header_bar.sizeHint().height() + 2
 
     def _sync_completed_toggle(self, count: int) -> None:
         arrow = "▸" if self._completed_collapsed else "▾"
@@ -695,7 +908,9 @@ class ChipView(QWidget):
             return
         spacing = round(LAYOUT_SPACING * self._scale)
         columns = max(
-            1, self.match_scroll.viewport().width() // (round(CARD_WIDTH * self._scale) + spacing)
+            1,
+            self.match_scroll.viewport().width()
+            // (round(CHIP_CARD_WIDTH * self._scale) + spacing),
         )
         for column in range(max(columns, self._columns)):
             self._grid.setColumnStretch(column, int(column < columns))

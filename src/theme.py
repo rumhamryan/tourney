@@ -219,7 +219,8 @@ QPushButton#formatCardButton[keyboardFocus="true"] {{
     background-color: {t.surface_alt};
     border: 2px solid {t.accent};
 }}
-QPushButton#winnerChoiceButton {{
+QPushButton#winnerChoiceButton,
+QPushButton#winnerChoiceButton:focus {{
     background-color: {t.card};
     color: {t.text};
     border: 1px solid {t.border_strong};
@@ -228,9 +229,9 @@ QPushButton#winnerChoiceButton {{
 }}
 QPushButton#winnerChoiceButton:hover {{
     background-color: {t.active_bg};
-    border-color: {t.accent};
+    border: 1px solid {t.accent};
 }}
-QPushButton#winnerChoiceButton:focus {{
+QPushButton#winnerChoiceButton[keyboardFocus="true"] {{
     background-color: {t.active_bg};
     border: 2px solid {t.accent};
 }}
@@ -414,8 +415,15 @@ QToolButton#stepperBtn:disabled {{
     background-color: transparent;
 }}
 QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
     border: none;
-    width: 24px;
+    width: 26px;
+}}
+QComboBox::down-arrow {{
+    image: none;
+    width: 0px;
+    height: 0px;
 }}
 QComboBox QAbstractItemView {{
     background-color: {t.surface};
@@ -527,7 +535,11 @@ def build_stylesheet(theme: ThemePalette = THEME) -> str:
 
 def apply_theme(target: QApplication | QWidget, theme: ThemePalette = THEME) -> None:
     """Apply the Felt Emerald palette and stylesheet to an application or top-level window."""
-    target.setPalette(build_qpalette(theme))
+    palette = build_qpalette(theme)
+    application = QApplication.instance()
+    if isinstance(application, QApplication):
+        application.setPalette(palette)
+    target.setPalette(palette)
     target.setStyleSheet(build_stylesheet(theme))
 
 
