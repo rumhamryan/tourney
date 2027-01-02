@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QFocusEvent,
@@ -15,9 +15,11 @@ from PySide6.QtGui import (
     QPaintEvent,
     QPen,
     QPixmap,
+    QResizeEvent,
     QShortcut,
 )
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QComboBox,
     QDialog,
     QFrame,
@@ -258,7 +260,7 @@ class FormatCardButton(QPushButton):
 
 
 class ShortcutButton(QPushButton):
-    """Secondary button that paints its label and a keycap shortcut pill centered together."""
+    """Secondary button with centered label and a consistently padded keycap pill on the right."""
 
     def __init__(self, label: str, shortcut_text: str) -> None:
         super().__init__(label)
@@ -279,8 +281,11 @@ class ShortcutButton(QPushButton):
 
     def sizeHint(self) -> QSize:
         hint = super().sizeHint()
-        badge_w, _ = self._badge_size()
-        return QSize(hint.width() + badge_w + 24, hint.height())
+        text_w = QFontMetrics(self.font()).horizontalAdvance(self._display_text())
+        badge_w, badge_h = self._badge_size()
+        pad = max(8, (max(hint.height(), badge_h + 16) - badge_h) // 2)
+        side_reserve = badge_w + pad + 12
+        return QSize(max(hint.width(), text_w + side_reserve * 2), hint.height())
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QStylePainter(self)
@@ -291,25 +296,24 @@ class ShortcutButton(QPushButton):
         painter.drawControl(QStyle.ControlElement.CE_PushButtonBevel, option)
 
         label = self._display_text()
-        text_metrics = QFontMetrics(self.font())
-        text_w = text_metrics.horizontalAdvance(label)
+        text_w = QFontMetrics(self.font()).horizontalAdvance(label)
         badge_w, badge_h = self._badge_size()
-        gap = 10
-        total_w = text_w + gap + badge_w
-        start_x = max(12, (self.width() - total_w) // 2)
+        pad = max(6, (self.height() - badge_h) // 2)
+        badge_x = self.width() - badge_w - pad
 
         painter.setFont(self.font())
         painter.setPen(QColor(THEME.text if self.isEnabled() else THEME.text_dim))
+        text_x = (self.width() - text_w) // 2
+        if text_x + text_w > badge_x - 8:
+            text_x = max(12, (badge_x - 8 - text_w) // 2)
         painter.drawText(
-            QRect(start_x, 0, text_w, self.height()),
+            QRect(text_x, 0, text_w, self.height()),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             label,
         )
 
-        badge_x = start_x + text_w + gap
-        if badge_x + badge_w <= self.width() - 8:
-            badge_y = (self.height() - badge_h) // 2
-            rect = QRectF(float(badge_x), float(badge_y), float(badge_w), float(badge_h))
+        if badge_x > pad:
+            rect = QRectF(float(badge_x), float(pad), float(badge_w), float(badge_h))
             painter.setBrush(QColor(THEME.surface))
             painter.setPen(QPen(QColor(THEME.border), 1.0))
             painter.drawRoundedRect(rect, 5.0, 5.0)
@@ -363,8 +367,9 @@ class PillBadge(QLabel):
 class StatChip(QFrame):
     """Compact 'Label | Value' chip for top tournament metadata strips."""
 
-    def __init__(self, label: str, value: str = "") -> None:
+    def __init__(self, label: str, value: str = "", *, stable_sample: str = "") -> None:
         super().__init__()
+        self._stable_sample = stable_sample
         self.setObjectName("statChip")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 6, 12, 6)
@@ -375,12 +380,33 @@ class StatChip(QFrame):
         self.value_label = QLabel(value)
         self.value_label.setObjectName("statChipValue")
         self.value_label.setTextFormat(Qt.TextFormat.PlainText)
+        if stable_sample:
+            self.value_label.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            self._update_stable_width()
         layout.addWidget(self.caption_label)
         layout.addWidget(self.value_label)
+
+    def _update_stable_width(self) -> None:
+        if not self._stable_sample:
+            return
+        metrics = QFontMetrics(self.value_label.font())
+        width = max(
+            metrics.horizontalAdvance(self._stable_sample),
+            metrics.horizontalAdvance(self.value_label.text()),
+        )
+        self.value_label.setMinimumWidth(width + 4)
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._update_stable_width()
 
     def set_value(self, value: str) -> None:
         """Update the displayed stat value."""
         self.value_label.setText(value)
+        self._update_stable_width()
 
 
 class SurfacePanel(QFrame):
@@ -432,6 +458,8 @@ class _SyncedFileLabel(QLabel):
 class TournamentHeader(QWidget):
     """Consolidated top bar shared across Chip Tournament and Elimination Bracket views."""
 
+    _STACK_BREAKPOINT = 960
+
     def __init__(self, title: str) -> None:
         super().__init__()
         self.file_label = _SyncedFileLabel(self)
@@ -440,13 +468,26 @@ class TournamentHeader(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
 
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(12)
-        top.addLayout(self._build_left(title), 1)
-        top.addLayout(self._build_stats())
-        root.addLayout(top)
+        self._top_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._top_layout.setContentsMargins(0, 0, 0, 0)
+        self._top_layout.setSpacing(10)
+        self._top_layout.addLayout(self._build_left(title), 1)
+        self._top_layout.addLayout(self._build_stats())
+        root.addLayout(self._top_layout)
         root.addWidget(section_divider())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        direction = (
+            QBoxLayout.Direction.TopToBottom
+            if event.size().width() < self._STACK_BREAKPOINT
+            else QBoxLayout.Direction.LeftToRight
+        )
+        if self._top_layout.direction() != direction:
+            self._top_layout.setDirection(direction)
 
     def _build_left(self, title: str) -> QVBoxLayout:
         left = QVBoxLayout()
@@ -481,9 +522,10 @@ class TournamentHeader(QWidget):
         self.stats_layout.setSpacing(8)
         self.players_chip = StatChip("Players")
         self.tables_chip = StatChip("Tables")
-        self.duration_chip = StatChip("Duration")
+        self.duration_chip = StatChip("Duration", stable_sample="88:88:88")
         for chip in (self.players_chip, self.tables_chip, self.duration_chip):
-            self.stats_layout.addWidget(chip)
+            chip.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self.stats_layout.addWidget(chip, 0, Qt.AlignmentFlag.AlignVCenter)
         return self.stats_layout
 
     def set_primary_pill(self, text: str, variant: PillVariant = "accent") -> None:
@@ -516,8 +558,11 @@ class TournamentHeader(QWidget):
 class FooterToolbar(QWidget):
     """Balanced action footer with left tools, optional status legend, and right exit action."""
 
+    _LEGEND_BREAKPOINT = 860
+
     def __init__(self, *, show_legend: bool = False) -> None:
         super().__init__()
+        self._show_legend = show_legend
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
@@ -532,9 +577,11 @@ class FooterToolbar(QWidget):
         bar.addLayout(self.left_layout)
         bar.addStretch(1)
 
+        self._legend_widget: QWidget | None = None
         if show_legend:
-            bar.addLayout(self._build_legend())
-            bar.addSpacing(8)
+            self._legend_widget = self._build_legend()
+            self._legend_widget.hide()
+            bar.addWidget(self._legend_widget)
 
         self.right_layout = QHBoxLayout()
         self.right_layout.setContentsMargins(0, 0, 0, 0)
@@ -542,10 +589,16 @@ class FooterToolbar(QWidget):
         bar.addLayout(self.right_layout)
         root.addLayout(bar)
 
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if self._legend_widget is not None:
+            self._legend_widget.setVisible(event.size().width() >= self._LEGEND_BREAKPOINT)
+
     @staticmethod
-    def _build_legend() -> QHBoxLayout:
-        legend = QHBoxLayout()
-        legend.setContentsMargins(0, 0, 0, 0)
+    def _build_legend() -> QWidget:
+        container = QWidget()
+        legend = QHBoxLayout(container)
+        legend.setContentsMargins(0, 0, 8, 0)
         legend.setSpacing(14)
         for color, caption in (
             (THEME.accent, "In play"),
@@ -562,7 +615,7 @@ class FooterToolbar(QWidget):
             pair.addWidget(dot)
             pair.addWidget(text)
             legend.addLayout(pair)
-        return legend
+        return container
 
 
 _ACCENT_SOFT_COLOR = QColor(34, 197, 94, 31)

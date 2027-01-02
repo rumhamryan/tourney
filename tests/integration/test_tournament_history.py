@@ -1436,7 +1436,7 @@ def test_bracket_connector_turns_grey_when_left_card_is_finalized(window: MainMe
     from PySide6.QtWidgets import QGraphicsPathItem
 
     from bracket_preview import build_preview
-    from match_card import muted_text
+    from theme import THEME
     from tournament_state import MatchProgress, TournamentState
 
     draw = build_preview(["A", "B", "C", "D"], "Single Elimination")
@@ -1452,7 +1452,6 @@ def test_bracket_connector_turns_grey_when_left_card_is_finalized(window: MainMe
     )
     window.bracket_view.show_tournament(state)
     view = window.bracket_view
-    grey = muted_text(view.palette().base().color())
     connectors = [item for item in view.scene.items() if isinstance(item, QGraphicsPathItem)]
 
     def connector_color(source_id: str) -> str:
@@ -1465,5 +1464,5 @@ def test_bracket_connector_turns_grey_when_left_card_is_finalized(window: MainMe
         )
         return item.pen().color().name()
 
-    assert connector_color("W1") == grey
-    assert connector_color("W2") == "#ffffff"
+    assert connector_color("W1") == THEME.connector_final
+    assert connector_color("W2") == THEME.connector_active

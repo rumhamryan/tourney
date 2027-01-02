@@ -3,7 +3,7 @@
 import sys
 from typing import cast
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
     QGraphicsScene,
     QGraphicsTextItem,
     QGraphicsView,
-    QHBoxLayout,
     QLabel,
     QPushButton,
     QVBoxLayout,
@@ -42,9 +41,8 @@ from match_card import (
     MatchCard,
     MatchCardData,
     MatchCardSlot,
-    muted_text,
 )
-from theme import propagate_font
+from theme import THEME
 from tournament_state import (
     _MAX_TABLES,
     MatchProgress,
@@ -65,14 +63,22 @@ from ui_metrics import (
     CARD_HEIGHT,
     CARD_WIDTH,
     LAYOUT_SPACING,
-    OPERATOR_DIALOG_SCALE,
     PAGE_MARGIN,
     PAGE_TITLE_POINT_SIZE,
+)
+from ui_widgets import (
+    FooterToolbar,
+    ShortcutButton,
+    TournamentHeader,
+    WinnerDialog,
+    paint_dot_grid,
 )
 
 _COLUMN_STEP = 460
 _ROW_STEP = 204
-_LINE_WIDTH = 2.0
+_LINE_WIDTH = 1.75
+_ELBOW_RADIUS = 12.0
+_MIN_ELBOW_RADIUS = 2.0
 _MIN_ZOOM = 25.0
 _MAX_ZOOM = 200.0
 _DEFAULT_ZOOM = 100.0
@@ -89,6 +95,8 @@ class _BracketHeading(QWidget):
 
     def __init__(self, parent: QGraphicsView) -> None:
         super().__init__(parent)
+        self.setObjectName("bracketHeadingBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAccessibleName("Bracket headings")
         self.round_labels: list[QLabel] = []
         self._columns: tuple[tuple[str, QRectF], ...] = ()
@@ -157,6 +165,10 @@ class _BracketGraphics(QGraphicsView):
         self.heading = _BracketHeading(self)
         self.horizontalScrollBar().valueChanged.connect(self._refresh_headings)
 
+    def drawBackground(self, painter: QPainter, rect: QRectF | QRect) -> None:
+        painter.fillRect(rect, QColor(THEME.bg))
+        paint_dot_grid(painter, rect, spacing=24, radius=1.2)
+
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         if hasattr(self, "heading"):
@@ -212,9 +224,8 @@ class _BracketGraphics(QGraphicsView):
         return 1
 
 
-class _ResultDialog(QDialog):
+class _ResultDialog(WinnerDialog):
     def __init__(self, state: TournamentState, parent: QWidget, match_id: str = "") -> None:
-        super().__init__(parent)
         active = [item for item in state.progress if item.status == "in_progress"]
         match = next((item for item in active if item.match_id == match_id), None)
         if not match_id and active:
@@ -222,81 +233,24 @@ class _ResultDialog(QDialog):
         if match is None:
             raise ValueError("Choose a match in progress.")
         self._match_id = match.match_id
-        self._winner: int | None = None
-        self.setWindowTitle(
-            f"Record Result · {_display_match_id(match.match_id)} · Table {match.table_number}"
+        first, second = match_players(state, self._match_id)
+        assert first is not None and second is not None
+        duplicate = state.draw.names[first] == state.draw.names[second]
+        labels = [
+            f"{position}: {state.draw.names[player]}" if duplicate else state.draw.names[player]
+            for player, position in ((first, "Top player"), (second, "Bottom player"))
+        ]
+        super().__init__(
+            match_label=_display_match_id(match.match_id),
+            table_number=match.table_number,
+            choices=((labels[0], first), (labels[1], second)),
+            parent=parent,
         )
-        self.setMinimumWidth(480)
-        self.winner_buttons: list[QPushButton] = []
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Select the winner."))
-        players = match_players(state, self._match_id)
-        assert players[0] is not None and players[1] is not None
-        duplicate = state.draw.names[players[0]] == state.draw.names[players[1]]
-        for player, position in zip(players, ["Top player", "Bottom player"], strict=True):
-            assert player is not None
-            label = state.draw.names[player]
-            if duplicate:
-                label = f"{position}: {label}"
-            button = self._player_button(label, player)
-            self.winner_buttons.append(button)
-            layout.addWidget(button)
-        self.setTabOrder(self.winner_buttons[0], self.winner_buttons[1])
-        self._enlarge()
-
-    def _enlarge(self) -> None:
-        layout = self.layout()
-        assert layout is not None
-        original = self.sizeHint().expandedTo(self.minimumSize())
-        self.setMinimumSize(
-            round(original.width() * OPERATOR_DIALOG_SCALE),
-            round(original.height() * OPERATOR_DIALOG_SCALE),
-        )
-        font = QFont(self.font())
-        font.setPointSizeF(font.pointSizeF() * OPERATOR_DIALOG_SCALE)
-        propagate_font(self, font)
-        margins = layout.contentsMargins()
-        layout.setContentsMargins(
-            round(margins.left() * OPERATOR_DIALOG_SCALE),
-            round(margins.top() * OPERATOR_DIALOG_SCALE),
-            round(margins.right() * OPERATOR_DIALOG_SCALE),
-            round(margins.bottom() * OPERATOR_DIALOG_SCALE),
-        )
-        layout.setSpacing(round(layout.spacing() * OPERATOR_DIALOG_SCALE))
-        for button in self.winner_buttons:
-            button.setMinimumHeight(round(button.minimumHeight() * OPERATOR_DIALOG_SCALE))
-            text = QFontMetrics(button.font()).elidedText(
-                button.accessibleName(),
-                Qt.TextElideMode.ElideRight,
-                round(520 * OPERATOR_DIALOG_SCALE),
-            )
-            button.setText(text.replace("&", "&&"))
-
-    def _player_button(self, label: str, player: int) -> QPushButton:
-        button = QPushButton()
-        button.setText(
-            QFontMetrics(button.font())
-            .elidedText(label, Qt.TextElideMode.ElideRight, 520)
-            .replace("&", "&&")
-        )
-        button.setAccessibleName(label)
-        button.setMinimumHeight(48)
-        button.setAutoDefault(False)
-        button.clicked.connect(lambda: self._choose_winner(player))
-        for key in [Qt.Key.Key_Return, Qt.Key.Key_Enter]:
-            shortcut = QShortcut(QKeySequence(key), button)
-            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
-            shortcut.activated.connect(button.click)
-        return button
-
-    def _choose_winner(self, player: int) -> None:
-        self._winner = player
-        self.accept()
 
     def selection(self) -> tuple[str, int]:
-        if self._winner is None:
+        if self.selected_player is None:
             raise ValueError("Choose a winner before recording a result.")
-        return self._match_id, self._winner
+        return self._match_id, self.selected_player
 
 
 class BracketView(QWidget):
@@ -322,14 +276,16 @@ class BracketView(QWidget):
         self._card_proxies: list[tuple[QGraphicsProxyWidget, MatchCard]] = []
         self._hold_yellow = True
         self._start_clock()
+        self.header = TournamentHeader("Bracket Preview")
+        self.title_label = self.header.title_label
+        self.file_label = self.header.file_label
         self.summary_label = TournamentSummary()
         self.status_label = QLabel()
-        self.file_label = QLabel()
-        self.file_label.setWordWrap(True)
         self.status_label.setWordWrap(True)
-        self.status_label.setMinimumHeight(32)
+        self.hint_label = QLabel()
+        for hidden in (self.summary_label, self.status_label, self.hint_label):
+            hidden.hide()
         self.scene = QGraphicsScene(self)
-        self.scene.setBackgroundBrush(self.palette().brush(QPalette.ColorRole.Window))
         self.graphics = _BracketGraphics(self.scene)
         self.graphics.setAccessibleName("Tournament bracket")
         self.graphics.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -350,33 +306,20 @@ class BracketView(QWidget):
         self._window_scale = 1.0
         self._zoom_percent = _DEFAULT_ZOOM
         self.zoom_badge = QPushButton("100%")
+        self.zoom_badge.setObjectName("zoomBadge")
         self.zoom_badge.setAutoDefault(False)
         self.zoom_badge.setCursor(Qt.CursorShape.PointingHandCursor)
         self.zoom_badge.setAccessibleName("Reset bracket zoom")
         self.zoom_badge.setToolTip("Click to reset zoom to 100%.")
-        self.zoom_badge.setStyleSheet(
-            "QPushButton {"
-            " border: 1px solid palette(mid);"
-            " border-radius: 10px;"
-            " padding: 2px 10px;"
-            " background: transparent;"
-            "}"
-            "QPushButton:hover { background: palette(button); }"
-        )
         self.zoom_badge.clicked.connect(self.reset_zoom)
         self.zoom_badge.hide()
+        self.header.stats_layout.insertWidget(0, self.zoom_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         self.graphics.zoom_requested.connect(self._zoom_by)
-
-    def _title_row(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.addWidget(self.title_label, 1)
-        row.addWidget(
-            self.zoom_badge, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
-        return row
 
     def _build_actions(self) -> None:
         self.back_button = QPushButton("&Back to Setup")
+        self.back_button.setObjectName("ghostButton")
+        self.back_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back_button.setMinimumHeight(40)
         self.back_button.setAutoDefault(False)
         self.back_button.clicked.connect(self.back_requested.emit)
@@ -386,12 +329,13 @@ class BracketView(QWidget):
         self.save_action.triggered.connect(self.save_requested.emit)
         self.addAction(self.save_action)
         self.players_button = QPushButton("&Players…")
+        self.players_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.players_button.setAutoDefault(False)
         self.players_button.setToolTip(
             "View players, put someone on hold, or withdraw an active participant."
         )
         self.players_button.clicked.connect(self.players_requested.emit)
-        self.undo_button = QPushButton("&Undo Last Action")
+        self.undo_button = ShortcutButton("&Undo Last Action", "Ctrl+Z")
         self.undo_button.setAutoDefault(False)
         self.undo_button.setEnabled(False)
         self.undo_button.setToolTip("No recorded actions to undo yet.")
@@ -400,32 +344,22 @@ class BracketView(QWidget):
     def _build_layout(self) -> None:
         self._page_layout = QVBoxLayout(self)
         layout = self._page_layout
-        self.title_label = QLabel("Bracket Preview")
-        self.title_label.setWordWrap(True)
-        self.hint_label = QLabel(
-            "Scroll to see all rounds, or use Ctrl+scroll or pinch to zoom."
-            " Return to setup to edit the draw."
-        )
-        self.hint_label.setWordWrap(True)
-        layout.addLayout(self._title_row())
-        layout.addWidget(self.summary_label)
-        layout.addWidget(self.file_label)
-        layout.addWidget(self.hint_label)
-        layout.addWidget(self.status_label)
+        layout.addWidget(self.header)
         layout.addWidget(self.graphics, 1)
         self.recap = BracketRecapView()
         self.recap.hide()
         layout.addWidget(self.recap, 1)
         self.recap_button = QPushButton("View &Bracket")
+        self.recap_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.recap_button.setAutoDefault(False)
         self.recap_button.hide()
         self.recap_button.clicked.connect(self._toggle_recap)
-        actions = QHBoxLayout()
-        actions.addWidget(self.undo_button)
-        actions.addWidget(self.players_button)
-        actions.addWidget(self.recap_button)
-        actions.addWidget(self.back_button)
-        layout.addLayout(actions)
+        self.footer = FooterToolbar(show_legend=True)
+        self.footer.left_layout.addWidget(self.undo_button)
+        self.footer.left_layout.addWidget(self.players_button)
+        self.footer.left_layout.addWidget(self.recap_button)
+        self.footer.right_layout.addWidget(self.back_button)
+        layout.addWidget(self.footer)
         self._connect_keyboard()
 
     def _apply_scale(self, scale: float) -> None:
@@ -436,9 +370,9 @@ class BracketView(QWidget):
         margin = round(PAGE_MARGIN * scale)
         self._page_layout.setContentsMargins(margin, margin, margin, margin)
         self._page_layout.setSpacing(round(LAYOUT_SPACING * scale))
-        self.status_label.setMinimumHeight(round(32 * scale))
-        for button in [self.undo_button, self.players_button, self.recap_button, self.back_button]:
-            button.setMinimumHeight(round(BUTTON_HEIGHT * scale))
+        btn_h = round(BUTTON_HEIGHT * scale * 0.85)
+        for button in (self.undo_button, self.players_button, self.recap_button, self.back_button):
+            button.setMinimumHeight(btn_h)
         self.zoom_badge.setMinimumWidth(
             QFontMetrics(self.font()).horizontalAdvance("200%") + round(24 * scale)
         )
@@ -556,9 +490,9 @@ class BracketView(QWidget):
             matches=self.tournament.progress if self.tournament is not None else None,
             finished=self.tournament is not None and tournament_finished(self.tournament),
         )
+        self._update_header_chips(draw, table_count)
         self._clear_cards()
         self.scene.clear()
-        self.scene.setBackgroundBrush(self.palette().brush(QPalette.ColorRole.Window))
         self.match_rects.clear()
         winners = [match for match in draw.matches if match.section == "Winners"]
         bottom = self._place_section(winners, 20)
@@ -587,11 +521,23 @@ class BracketView(QWidget):
     def _toggle_recap(self) -> None:
         self._set_recap_visible(self.recap.isHidden())
 
+    def _update_header_chips(self, draw: Draw, table_count: int) -> None:
+        finished = self.tournament is not None and tournament_finished(self.tournament)
+        if finished:
+            self.header.set_primary_pill("Final Results", "gold")
+            self.header.set_hold_pill("")
+        else:
+            self.header.set_primary_pill(draw.tournament_format, "accent")
+            held = len(self.tournament.on_hold) if self.tournament is not None else 0
+            noun = "player" if held == 1 else "players"
+            self.header.set_hold_pill(f"{held} {noun} on hold" if held else "")
+        self.header.players_chip.set_value(str(len(draw.names)))
+        self.header.tables_chip.set_value(str(table_count))
+        self.header.duration_chip.set_value(self.summary_label.duration_text())
+
     def _set_recap_visible(self, visible: bool) -> None:
         self.recap.setVisible(visible)
-        self.status_label.setVisible(not visible)
         self.graphics.setVisible(not visible)
-        self.hint_label.setVisible(not visible)
         self._refresh_zoom_badge()
         self.recap_button.setText("View &Bracket" if visible else "View &Recap")
         if visible:
@@ -890,6 +836,7 @@ class BracketView(QWidget):
 
     def _refresh_timers(self) -> None:
         self.summary_label.refresh()
+        self.header.duration_chip.set_value(self.summary_label.duration_text())
         for card in self.match_cards.values():
             card.refresh_timer()
 
@@ -941,28 +888,48 @@ class BracketView(QWidget):
                 if match.section in {"Finals", earlier.section}:
                     self._connector(source.match_id, match.identifier, index, loser=source.loser)
 
+    @staticmethod
+    def _connector_path(start: QPointF, end: QPointF, *, straight: bool) -> QPainterPath:
+        path = QPainterPath(start)
+        if straight:
+            path.lineTo(end)
+            return path
+        middle_x = end.x() - 34.0
+        dy = end.y() - start.y()
+        radius = min(_ELBOW_RADIUS, abs(dy) / 2.0, max(0.0, (middle_x - start.x()) / 2.0))
+        if radius < _MIN_ELBOW_RADIUS:
+            path.lineTo(middle_x, start.y())
+            path.lineTo(middle_x, end.y())
+            path.lineTo(end)
+            return path
+        direction = 1.0 if dy > 0 else -1.0
+        path.lineTo(middle_x - radius, start.y())
+        path.quadTo(middle_x, start.y(), middle_x, start.y() + direction * radius)
+        path.lineTo(middle_x, end.y() - direction * radius)
+        path.quadTo(middle_x, end.y(), middle_x + radius, end.y())
+        path.lineTo(end)
+        return path
+
     def _connector(self, source_id: str, target_id: str, slot: int | None, *, loser: bool) -> None:
         source = self.match_rects[source_id]
         target = self.match_rects[target_id]
         start = QPointF(source.right(), source.center().y())
-        path = QPainterPath(start)
-        if slot is None:
-            path.lineTo(target.left(), target.center().y())
-        else:
-            slot_y = target.top() + self.match_cards[target_id].slot_center_y(slot)
-            end = QPointF(target.left(), slot_y)
-            middle_x = end.x() - 30
-            path.lineTo(middle_x, start.y())
-            path.lineTo(middle_x, end.y())
-            path.lineTo(end)
-        finalized = self.match_cards[source_id].finalized
-        color = (
-            QColor(muted_text(self.palette().base().color()))
-            if finalized
-            else QColor(Qt.GlobalColor.white)
+        end_y = (
+            target.center().y()
+            if slot is None
+            else target.top() + self.match_cards[target_id].slot_center_y(slot)
         )
+        path = self._connector_path(start, QPointF(target.left(), end_y), straight=slot is None)
+        source_card = self.match_cards[source_id]
+        if source_card.finalized:
+            color, z_value = QColor(THEME.connector_final), -2
+        elif source_card.badge_kind == "active":
+            color, z_value = QColor(THEME.connector_active), -1
+        else:
+            color, z_value = QColor(THEME.connector_pending), -1
         pen = QPen(color)
         pen.setWidthF(_LINE_WIDTH)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         if loser:
             pen.setStyle(Qt.PenStyle.DashLine)
-        self.scene.addPath(path, pen).setZValue(-2 if finalized else -1)
+        self.scene.addPath(path, pen).setZValue(z_value)

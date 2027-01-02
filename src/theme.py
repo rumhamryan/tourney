@@ -240,11 +240,11 @@ QPushButton#zoomBadge {{
     color: {t.text};
     border: 1px solid {t.border_strong};
     border-radius: 8px;
-    padding: 4px 12px;
+    padding: 6px 12px;
 }}
 QPushButton#zoomBadge:hover {{
     background-color: {t.button_hover};
-    border-color: {t.accent};
+    border-color: {t.border_strong};
 }}
 QPushButton#completedToggle {{
     background: transparent;
