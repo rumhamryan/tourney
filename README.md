@@ -92,7 +92,9 @@ usable players leaves your existing list unchanged.
 Look for matches showing **In progress** and a green table number. Send those
 players to their assigned tables. When a match finishes, click its card and
 select the winner's name in the result dialog. Tourney advances the winner,
-updates the bracket, and assigns available matches to free tables.
+updates the bracket, and assigns available matches to free tables. Use
+**Ctrl+scroll** or touchpad pinch to zoom the bracket; when zoomed, click the
+percentage badge in the top right to reset to **100%**.
 
 Completed single and double elimination tournaments open a recap with a prominent winner's
 podium in the top half of the window. Player records and match history stay in

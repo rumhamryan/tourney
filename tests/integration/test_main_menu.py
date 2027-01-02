@@ -4,7 +4,14 @@ from unittest.mock import patch
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QPalette, QWheelEvent
+from PySide6.QtGui import (
+    QColor,
+    QKeySequence,
+    QNativeGestureEvent,
+    QPalette,
+    QPointingDevice,
+    QWheelEvent,
+)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -652,7 +659,12 @@ def test_recording_result_preserves_bracket_scroll(menu: MainMenu, entry: Player
 
 
 def _send_bracket_wheel(
-    view: BracketView, scene_point: QPointF, *, dx: int = 0, dy: int = 0
+    view: BracketView,
+    scene_point: QPointF,
+    *,
+    dx: int = 0,
+    dy: int = 0,
+    modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
 ) -> tuple[int, int]:
     graphics = view.graphics
     vbar, hbar = graphics.verticalScrollBar(), graphics.horizontalScrollBar()
@@ -665,7 +677,7 @@ def _send_bracket_wheel(
         QPoint(0, 0),
         QPoint(dx, dy),
         Qt.MouseButton.NoButton,
-        Qt.KeyboardModifier.NoModifier,
+        modifiers,
         Qt.ScrollPhase.ScrollUpdate,
         False,
     )
@@ -673,6 +685,27 @@ def _send_bracket_wheel(
     QApplication.sendEvent(viewport, event)
     QApplication.processEvents()
     return vbar.value() - before[0], hbar.value() - before[1]
+
+
+def _send_bracket_pinch(view: BracketView, scene_point: QPointF, value: float) -> None:
+    graphics = view.graphics
+    viewport = graphics.viewport()
+    position = QPointF(graphics.mapFromScene(scene_point))
+    window_pos = QPointF(viewport.mapTo(viewport.window(), position.toPoint()))
+    global_pos = QPointF(viewport.mapToGlobal(position.toPoint()))
+    device = QPointingDevice.primaryPointingDevice()
+    event = QNativeGestureEvent(
+        Qt.NativeGestureType.ZoomNativeGesture,
+        device,
+        2,
+        position,
+        window_pos,
+        global_pos,
+        value,
+        QPointF(),
+    )
+    QApplication.sendEvent(viewport, event)
+    QApplication.processEvents()
 
 
 def test_bracket_wheel_and_arrow_scrolling_work_over_all_match_cards(
@@ -2016,7 +2049,7 @@ def test_bracket_headings_stay_readable_above_zoomed_matches(
     heading = view.graphics.heading
     original_height = heading.round_labels[0].height()
     original_font = heading.round_labels[0].font().pointSizeF()
-    view.zoom_slider.setValue(percentage)
+    view.set_zoom(percentage)
     view.graphics.centerOn(view.match_rects["W16"].center())
     QApplication.processEvents()
     assert heading.isVisible()
@@ -2040,7 +2073,7 @@ def test_pinned_column_titles_ignore_vertical_scroll(
     menu: MainMenu, format_: str, percentage: int
 ) -> None:
     view = _show_heading_preview(menu, format_)
-    view.zoom_slider.setValue(percentage)
+    view.set_zoom(percentage)
     QApplication.processEvents()
     heading = view.graphics.heading
     expected = [f"Round {i}" for i in range(1, 6)]
@@ -2066,7 +2099,7 @@ def test_zoomed_out_losers_keep_all_round_headers_when_scrolled_down(
 ) -> None:
     view = _show_heading_preview(menu, "Double Elimination")
     menu.resize(width, height)
-    view.zoom_slider.setValue(percentage)
+    view.set_zoom(percentage)
     QApplication.processEvents()
     scrollbar = view.graphics.verticalScrollBar()
     checked = False
@@ -2086,7 +2119,7 @@ def test_zoomed_out_losers_keep_all_round_headers_when_scrolled_down(
 @pytest.mark.parametrize("percentage", [25, 35, 100, 200])
 def test_final_headings_stay_over_each_final_at_every_zoom(menu: MainMenu, percentage: int) -> None:
     view = _show_heading_preview(menu, "Double Elimination")
-    view.zoom_slider.setValue(percentage)
+    view.set_zoom(percentage)
     for identifier, heading in [("GF", "Final 1"), ("RESET", "Final 2")]:
         view.graphics.centerOn(view.match_rects[identifier].center())
         QApplication.processEvents()
@@ -2136,7 +2169,7 @@ def test_round_headings_slide_with_columns_during_zoom_and_scroll(menu: MainMenu
     scene_bounds = view.scene.sceneRect()
     positions = []
     for percentage in [25, 50, 100, 200]:
-        view.zoom_slider.setValue(percentage)
+        view.set_zoom(percentage)
         view.graphics.centerOn(view.match_rects["W1"].center())
         QApplication.processEvents()
         label = next(
@@ -2163,7 +2196,7 @@ def test_pinned_headings_fit_after_resize_and_preview_rebuild(
     menu: MainMenu, width: int, height: int
 ) -> None:
     view = _show_heading_preview(menu, "Double Elimination")
-    view.zoom_slider.setValue(200)
+    view.set_zoom(200)
     menu.resize(width, height)
     QApplication.processEvents()
     heading = view.graphics.heading
@@ -2175,31 +2208,117 @@ def test_pinned_headings_fit_after_resize_and_preview_rebuild(
     assert [label.text() for label in heading.round_labels] == ["Round 1"]
 
 
-def test_bracket_zoom_defaults_and_keyboard_controls(menu: MainMenu, entry: PlayerEntry) -> None:
-    _start_zoom_bracket(menu, entry, "Single Elimination")
+def test_bracket_zoom_defaults_badge_and_ctrl_wheel(menu: MainMenu, entry: PlayerEntry) -> None:
+    entry.table_count_input.setValue(2)
+    _start_players(entry, [f"Player {index}" for index in range(32)])
+    _wait_scheduling(menu)
+    menu.resize(900, 700)
+    QApplication.processEvents()
     view = menu.bracket_view
-    slider = view.zoom_slider
-    assert (slider.minimum(), slider.maximum(), slider.value(), slider.singleStep()) == (
-        25,
-        200,
-        100,
-        5,
-    )
-    assert view.zoom_percentage.text() == "100%"
-    assert slider.accessibleName() == "Bracket zoom"
-    view.back_button.setFocus()
-    QTest.keyClick(view.back_button, Qt.Key.Key_Tab)
-    assert slider.hasFocus()
-    for key, percentage in [
-        (Qt.Key.Key_Right, 105),
-        (Qt.Key.Key_PageUp, 130),
-        (Qt.Key.Key_Home, 25),
-        (Qt.Key.Key_End, 200),
+    assert not hasattr(view, "zoom_slider")
+    assert view.zoom_percent == pytest.approx(100.0)
+    assert view.zoom_badge.isHidden()
+    assert view.zoom_badge.accessibleName() == "Reset bracket zoom"
+
+    # Keyboard zoom shortcuts are intentionally not bound.
+    QTest.keyClick(view.graphics, Qt.Key.Key_Equal, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(view.graphics, Qt.Key.Key_Minus, Qt.KeyboardModifier.ControlModifier)
+    assert view.zoom_percent == pytest.approx(100.0)
+
+    active_id = next(key for key, card in view.match_cards.items() if card.isEnabled())
+    disabled_id = next(key for key, card in view.match_cards.items() if not card.isEnabled())
+    default_zoom = 100.0
+    for point in [
+        QPointF(5, 5),
+        view.match_rects[active_id].center(),
+        view.match_rects[disabled_id].center(),
     ]:
-        QTest.keyClick(slider, key)
-        assert slider.value() == percentage
-        assert view.zoom_percentage.text() == f"{percentage}%"
-        assert view.graphics.transform().m11() == pytest.approx(menu._ui_scale * percentage / 100)
+        view.reset_zoom()
+        view.graphics.centerOn(point)
+        QApplication.processEvents()
+        _send_bracket_wheel(view, point, dy=120, modifiers=Qt.KeyboardModifier.ControlModifier)
+        assert view.zoom_percent > default_zoom
+        assert view.zoom_badge.isVisible()
+        assert view.zoom_badge.text() == f"{round(view.zoom_percent)}%"
+        assert view.graphics.transform().m11() == pytest.approx(
+            menu._ui_scale * view.zoom_percent / default_zoom
+        )
+
+    # Clicking the badge resets to 100% and hides it again.
+    view.zoom_badge.click()
+    assert view.zoom_percent == pytest.approx(100.0)
+    assert view.zoom_badge.isHidden()
+
+
+def test_bracket_ctrl_wheel_anchors_cursor_and_supports_smooth_deltas(
+    menu: MainMenu,
+) -> None:
+    view = _show_heading_preview(menu, "Double Elimination")
+    menu.resize(900, 700)
+    QApplication.processEvents()
+    view.graphics.centerOn(view.scene.sceneRect().center())
+    QApplication.processEvents()
+    # Pick an off-center point inside the viewport to confirm cursor anchoring.
+    viewport_rect = view.graphics.viewport().rect()
+    anchor_viewport = QPointF(viewport_rect.width() * 0.7, viewport_rect.height() * 0.65)
+    anchor_scene = view.graphics.mapToScene(anchor_viewport.toPoint())
+    tolerance = 3
+
+    # Simulate smooth fractional precision touchpad deltas (sub-notch).
+    for _ in range(4):
+        _send_bracket_wheel(
+            view, anchor_scene, dy=30, modifiers=Qt.KeyboardModifier.ControlModifier
+        )
+    assert view.zoom_percent == pytest.approx(115.0, rel=1e-3)
+    after_scene = view.graphics.mapToScene(anchor_viewport.toPoint())
+    assert abs(after_scene.x() - anchor_scene.x()) <= tolerance
+    assert abs(after_scene.y() - anchor_scene.y()) <= tolerance
+
+    # Plain wheel scrolls without altering zoom.
+    zoom_before = view.zoom_percent
+    _send_bracket_wheel(view, after_scene, dy=-120)
+    assert view.zoom_percent == pytest.approx(zoom_before)
+
+    # Clamps cleanly at min and max bounds.
+    for _ in range(30):
+        _send_bracket_wheel(
+            view, anchor_scene, dy=120, modifiers=Qt.KeyboardModifier.ControlModifier
+        )
+    assert view.zoom_percent == pytest.approx(200.0)
+    for _ in range(40):
+        _send_bracket_wheel(
+            view, anchor_scene, dy=-120, modifiers=Qt.KeyboardModifier.ControlModifier
+        )
+    assert view.zoom_percent == pytest.approx(25.0)
+
+
+def test_bracket_touchpad_pinch_zooms_and_clamps(menu: MainMenu) -> None:
+    view = _show_heading_preview(menu, "Double Elimination")
+    menu.resize(900, 700)
+    QApplication.processEvents()
+    view.graphics.centerOn(view.scene.sceneRect().center())
+    QApplication.processEvents()
+    viewport_rect = view.graphics.viewport().rect()
+    anchor_viewport = QPointF(viewport_rect.width() * 0.35, viewport_rect.height() * 0.4)
+    anchor_scene = view.graphics.mapToScene(anchor_viewport.toPoint())
+
+    tolerance = 3
+    _send_bracket_pinch(view, anchor_scene, 0.25)
+    assert view.zoom_percent == pytest.approx(125.0)
+    assert view.zoom_badge.isVisible()
+    assert view.zoom_badge.text() == "125%"
+    after_scene = view.graphics.mapToScene(anchor_viewport.toPoint())
+    assert abs(after_scene.x() - anchor_scene.x()) <= tolerance
+    assert abs(after_scene.y() - anchor_scene.y()) <= tolerance
+
+    _send_bracket_pinch(view, after_scene, -0.5)
+    assert view.zoom_percent == pytest.approx(62.5)
+    assert view.zoom_badge.text() == "62%"
+
+    _send_bracket_pinch(view, after_scene, 5.0)
+    assert view.zoom_percent == pytest.approx(200.0)
+    _send_bracket_pinch(view, after_scene, -0.95)
+    assert view.zoom_percent == pytest.approx(25.0)
 
 
 @pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
@@ -2210,7 +2329,7 @@ def test_zoomed_bracket_matches_remain_clickable(
     _start_zoom_bracket(menu, entry, format_)
     view = menu.bracket_view
     title_size = view.title_label.font().pointSizeF()
-    view.zoom_slider.setValue(percentage)
+    view.set_zoom(percentage)
     assert view.title_label.font().pointSizeF() == title_size
     assert menu.tournament is not None
     active = next(item for item in menu.tournament.progress if item.status == "in_progress")
@@ -2226,7 +2345,7 @@ def test_zoomed_bracket_matches_remain_clickable(
     assert menu.tournament is not None
     completed = next(item for item in menu.tournament.progress if item.match_id == active.match_id)
     assert completed.status == "completed"
-    assert view.zoom_slider.value() == percentage
+    assert view.zoom_percent == pytest.approx(percentage)
 
 
 @pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
@@ -2240,23 +2359,23 @@ def test_zoom_preserved_by_results_undo_save_as_and_resize(
     original_contents = menu.tournament_path.read_bytes()
     original = menu.tournament
     rectangles = dict(view.match_rects)
-    view.zoom_slider.setValue(percentage)
+    view.set_zoom(percentage)
     assert menu.tournament is original
     assert menu.tournament_path.read_bytes() == original_contents
     assert view.match_rects == rectangles
     _record_zoom_result(menu)
-    assert view.zoom_slider.value() == percentage
+    assert view.zoom_percent == pytest.approx(percentage)
     view.undo_button.click()
-    assert view.zoom_slider.value() == percentage
+    assert view.zoom_percent == pytest.approx(percentage)
     with patch(
         "main_menu.QFileDialog.getSaveFileName", return_value=(str(tmp_path / "copy.json"), "")
     ):
         view.save_action.trigger()
-    assert view.zoom_slider.value() == percentage
+    assert view.zoom_percent == pytest.approx(percentage)
     for width, height in [(640, 600), (1920, 1080)]:
         menu.resize(width, height)
         QApplication.processEvents()
-        assert view.zoom_slider.value() == percentage
+        assert view.zoom_percent == pytest.approx(percentage)
         assert view.graphics.transform().m11() == pytest.approx(menu._ui_scale * percentage / 100)
 
 
@@ -2268,17 +2387,20 @@ def test_new_tournament_and_load_reset_zoom(
     view = menu.bracket_view
     assert menu.tournament_path is not None
     path = menu.tournament_path
-    view.zoom_slider.setValue(175)
+    view.set_zoom(175)
+    assert view.zoom_badge.isVisible()
     view.back_button.click()
     menu._select_format(format_)
     entry.start_button.click()
     _wait_scheduling(menu)
-    assert view.zoom_percentage.text() == "100%"
-    view.zoom_slider.setValue(175)
+    assert view.zoom_percent == pytest.approx(100.0)
+    assert view.zoom_badge.isHidden()
+    view.set_zoom(175)
     view.back_button.click()
     with patch("main_menu.QFileDialog.getOpenFileName", return_value=(str(path), "")):
         menu.load_button.click()
-    assert view.zoom_percentage.text() == "100%"
+    assert view.zoom_percent == pytest.approx(100.0)
+    assert view.zoom_badge.isHidden()
 
 
 @pytest.mark.parametrize("failure", ["cancel", "save", "schedule"])
@@ -2288,7 +2410,7 @@ def test_unsuccessful_start_preserves_zoom(
     _start_zoom_bracket(menu, entry, "Double Elimination")
     view = menu.bracket_view
     percentage = 175
-    view.zoom_slider.setValue(percentage)
+    view.set_zoom(percentage)
     original = menu.tournament
     assert original is not None
     view.back_button.click()
@@ -2303,12 +2425,12 @@ def test_unsuccessful_start_preserves_zoom(
         else:
             with patch("main_menu.schedule_tables", side_effect=ValueError("solve failed")):
                 entry.start_button.click()
-    assert view.zoom_slider.value() == percentage
+    assert view.zoom_percent == pytest.approx(percentage)
     assert menu.tournament is original
     # A failed start must not leave a pending zoom reset for the current tournament.
     menu._present_tournament(original)
     _record_zoom_result(menu)
-    assert view.zoom_slider.value() == percentage
+    assert view.zoom_percent == pytest.approx(percentage)
 
 
 @pytest.mark.parametrize("selection", ["", "missing.json"])
@@ -2317,14 +2439,14 @@ def test_unsuccessful_load_preserves_zoom(
 ) -> None:
     _start_zoom_bracket(menu, entry, "Single Elimination")
     percentage = 150
-    menu.bracket_view.zoom_slider.setValue(percentage)
+    menu.bracket_view.set_zoom(percentage)
     menu.bracket_view.back_button.click()
     with (
         patch("main_menu.QFileDialog.getOpenFileName", return_value=(selection, "")),
         patch("main_menu.MainMenu._show_warning"),
     ):
         menu.load_button.click()
-    assert menu.bracket_view.zoom_slider.value() == percentage
+    assert menu.bracket_view.zoom_percent == pytest.approx(percentage)
 
 
 def test_preview_zoom_and_view_center(menu: MainMenu) -> None:
@@ -2335,7 +2457,7 @@ def test_preview_zoom_and_view_center(menu: MainMenu) -> None:
     QApplication.processEvents()
     view.graphics.centerOn(view.scene.sceneRect().center())
     before = view.graphics.mapToScene(view.graphics.viewport().rect().center())
-    view.zoom_slider.setValue(150)
+    view.set_zoom(150)
     after = view.graphics.mapToScene(view.graphics.viewport().rect().center())
     tolerance = 2
     assert abs(after.x() - before.x()) <= tolerance
@@ -2343,24 +2465,29 @@ def test_preview_zoom_and_view_center(menu: MainMenu) -> None:
     assert view.graphics.horizontalScrollBar().maximum() > 0
     assert view.graphics.verticalScrollBar().maximum() > 0
     view.show_draw(draw, 2)
-    assert view.zoom_percentage.text() == "100%"
+    assert view.zoom_percent == pytest.approx(100.0)
+    assert view.zoom_badge.isHidden()
 
 
 @pytest.mark.parametrize("width,height", [(640, 600), (1920, 1080)])
 @pytest.mark.parametrize("format_", ["Single Elimination", "Double Elimination"])
-def test_zoom_controls_fit_bracket_window(
+def test_zoom_badge_fits_bracket_window_and_hides_in_recap(
     menu: MainMenu, entry: PlayerEntry, width: int, height: int, format_: str
 ) -> None:
     _start_zoom_bracket(menu, entry, format_)
+    view = menu.bracket_view
+    view.set_zoom(150)
     menu.resize(width, height)
     QApplication.processEvents()
     assert (menu.width(), menu.height()) == (width, height)
-    view = menu.bracket_view
-    for widget in [view.title_label, view.zoom_slider, view.zoom_percentage, view.graphics]:
+    for widget in [view.title_label, view.zoom_badge, view.graphics]:
         assert widget.isVisible()
         assert view.rect().contains(widget.geometry())
-    assert not view.title_label.geometry().intersects(view.zoom_slider.geometry())
-    assert not view.zoom_slider.geometry().intersects(view.zoom_percentage.geometry())
+    assert not view.title_label.geometry().intersects(view.zoom_badge.geometry())
+    view._set_recap_visible(True)
+    assert view.zoom_badge.isHidden()
+    view._set_recap_visible(False)
+    assert view.zoom_badge.isVisible()
 
 
 def test_large_double_preview_scrolls_and_match_boxes_do_not_overlap(
@@ -3207,3 +3334,66 @@ def test_save_as_dialog_proposes_unique_timestamped_name(
         with patch("main_menu.QFileDialog.getSaveFileName", return_value=("", "")) as dialog:
             view.save_action.trigger()
         assert dialog.call_args.args[2] == str(tmp_path / f"20270101_225005_{slug}_2_players.json")
+
+
+@pytest.mark.parametrize(
+    ("player_count", "expected_unused", "aligned_pair", "expected_headings"),
+    [
+        (
+            5,
+            {"L2"},
+            ("L1", "L3"),
+            ["Round 1", "Round 2", "Round 3", "Round 4", "Final 1", "Final 2"],
+        ),
+        (
+            6,
+            {"L2"},
+            ("L1", "L3"),
+            ["Round 1", "Round 2", "Round 3", "Round 4", "Final 1", "Final 2"],
+        ),
+        (
+            18,
+            {f"L{index}" for index in range(2, 9)},
+            ("L1", "L9"),
+            [*(f"Round {index}" for index in range(1, 9)), "Final 1", "Final 2"],
+        ),
+    ],
+)
+def test_unused_bracket_cards_are_not_rendered(
+    menu: MainMenu,
+    player_count: int,
+    expected_unused: set[str],
+    aligned_pair: tuple[str, str],
+    expected_headings: list[str],
+) -> None:
+    from tournament_state import TournamentState
+
+    names = [f"Player {index}" for index in range(player_count)]
+    draw = build_preview(names, "Double Elimination")
+    view = menu.bracket_view
+    view.show_draw(draw, 4)
+
+    all_ids = {match.identifier for match in draw.matches}
+    rendered_ids = all_ids - expected_unused
+    assert set(view.match_cards) == rendered_ids
+    assert set(view.match_rects) == rendered_ids
+    assert all(label.text() != "Unused slot" for label in _bracket_card_labels(view))
+    assert "RESET" in view.match_cards
+
+    left_id, right_id = aligned_pair
+    assert view.match_rects[left_id].center().y() == pytest.approx(
+        view.match_rects[right_id].center().y()
+    )
+    assert [
+        label.accessibleName() for label in view.graphics.heading.round_labels
+    ] == expected_headings
+
+    upper = [rect.center().y() for key, rect in view.match_rects.items() if key.startswith("W")]
+    lower = [rect.center().y() for key, rect in view.match_rects.items() if key.startswith("L")]
+    expected_final_y = ((min(upper) + max(upper)) / 2 + (min(lower) + max(lower)) / 2) / 2
+    assert view.match_rects["GF"].center().y() == pytest.approx(expected_final_y)
+
+    state = TournamentState(draw, draw.names, 4, draw_locked=True)
+    view.show_tournament(state)
+    assert set(view.match_cards) == rendered_ids
+    assert set(view.match_rects) == rendered_ids

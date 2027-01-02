@@ -1,5 +1,6 @@
 """Display tournament progress and collect results for active matches."""
 
+import sys
 from typing import cast
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
@@ -9,6 +10,7 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QKeySequence,
+    QNativeGestureEvent,
     QPainter,
     QPainterPath,
     QPalette,
@@ -28,7 +30,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -71,10 +72,15 @@ from ui_metrics import (
 _COLUMN_STEP = 460
 _ROW_STEP = 204
 _LINE_WIDTH = 2.0
-_MIN_ZOOM = 25
-_MAX_ZOOM = 200
-_DEFAULT_ZOOM = 100
-_ZOOM_STEP = 5
+_MIN_ZOOM = 25.0
+_MAX_ZOOM = 200.0
+_DEFAULT_ZOOM = 100.0
+_WHEEL_ZOOM_BASE = 1.15
+_ZOOM_WHEEL_MODIFIERS = (
+    Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier
+    if sys.platform == "darwin"
+    else Qt.KeyboardModifier.ControlModifier
+)
 
 
 class _BracketHeading(QWidget):
@@ -142,6 +148,8 @@ class _BracketHeading(QWidget):
 
 
 class _BracketGraphics(QGraphicsView):
+    zoom_requested = Signal(float, QPointF)
+
     def __init__(self, scene: QGraphicsScene) -> None:
         super().__init__(scene)
         self.columns: tuple[tuple[str, QRectF], ...] = ()
@@ -158,9 +166,29 @@ class _BracketGraphics(QGraphicsView):
         if hasattr(self, "heading") and event.type() == QEvent.Type.FontChange:
             self._refresh_headings()
 
+    def viewportEvent(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.NativeGesture:
+            return self._handle_native_gesture(cast(QNativeGestureEvent, event))
+        return super().viewportEvent(event)
+
     def wheelEvent(self, event: QWheelEvent) -> None:
+        if event.modifiers() & _ZOOM_WHEEL_MODIFIERS:
+            delta = event.angleDelta().y() or event.pixelDelta().y()
+            if delta:
+                self.zoom_requested.emit(_WHEEL_ZOOM_BASE ** (delta / 120.0), event.position())
+            event.accept()
+            return
         # Match cards are non-scrollable; bypass scene proxies so disabled cards never eat scrolls.
         QAbstractScrollArea.wheelEvent(self, event)
+
+    def _handle_native_gesture(self, event: QNativeGestureEvent) -> bool:
+        if event.gestureType() != Qt.NativeGestureType.ZoomNativeGesture:
+            return False
+        factor = 1.0 + event.value()
+        if factor > 0:
+            self.zoom_requested.emit(factor, event.position())
+        event.accept()
+        return True
 
     def _refresh_headings(self) -> None:
         self.heading.round_rows = self._round_rows()
@@ -319,26 +347,31 @@ class BracketView(QWidget):
 
     def _build_zoom_controls(self) -> None:
         self._window_scale = 1.0
-        self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
-        self.zoom_slider.setRange(_MIN_ZOOM, _MAX_ZOOM)
-        self.zoom_slider.setSingleStep(_ZOOM_STEP)
-        self.zoom_slider.setPageStep(25)
-        self.zoom_slider.setValue(_DEFAULT_ZOOM)
-        self.zoom_slider.setAccessibleName("Bracket zoom")
-        self.zoom_label = QLabel("&Zoom:")
-        self.zoom_label.setBuddy(self.zoom_slider)
-        self.zoom_percentage = QLabel("100%")
-        self.zoom_percentage.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        self._zoom_percent = _DEFAULT_ZOOM
+        self.zoom_badge = QPushButton("100%")
+        self.zoom_badge.setAutoDefault(False)
+        self.zoom_badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.zoom_badge.setAccessibleName("Reset bracket zoom")
+        self.zoom_badge.setToolTip("Click to reset zoom to 100%.")
+        self.zoom_badge.setStyleSheet(
+            "QPushButton {"
+            " border: 1px solid palette(mid);"
+            " border-radius: 10px;"
+            " padding: 2px 10px;"
+            " background: transparent;"
+            "}"
+            "QPushButton:hover { background: palette(button); }"
         )
-        self.zoom_slider.valueChanged.connect(self._update_zoom)
+        self.zoom_badge.clicked.connect(self.reset_zoom)
+        self.zoom_badge.hide()
+        self.graphics.zoom_requested.connect(self._zoom_by)
 
     def _title_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
         row.addWidget(self.title_label, 1)
-        row.addWidget(self.zoom_label)
-        row.addWidget(self.zoom_slider, 1)
-        row.addWidget(self.zoom_percentage)
+        row.addWidget(
+            self.zoom_badge, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         return row
 
     def _build_actions(self) -> None:
@@ -368,7 +401,10 @@ class BracketView(QWidget):
         layout = self._page_layout
         self.title_label = QLabel("Bracket Preview")
         self.title_label.setWordWrap(True)
-        self.hint_label = QLabel("Scroll to see all rounds. Return to setup to edit the draw.")
+        self.hint_label = QLabel(
+            "Scroll to see all rounds, or use Ctrl+scroll or pinch to zoom."
+            " Return to setup to edit the draw."
+        )
         self.hint_label.setWordWrap(True)
         layout.addLayout(self._title_row())
         layout.addWidget(self.summary_label)
@@ -402,39 +438,77 @@ class BracketView(QWidget):
         self.status_label.setMinimumHeight(round(32 * scale))
         for button in [self.undo_button, self.players_button, self.recap_button, self.back_button]:
             button.setMinimumHeight(round(BUTTON_HEIGHT * scale))
-        self.zoom_slider.setMinimumWidth(round(120 * scale))
-        self.zoom_slider.setMaximumWidth(round(240 * scale))
-        self.zoom_percentage.setMinimumWidth(QFontMetrics(self.font()).horizontalAdvance("200%"))
+        self.zoom_badge.setMinimumWidth(
+            QFontMetrics(self.font()).horizontalAdvance("200%") + round(24 * scale)
+        )
         self._window_scale = scale
-        self._update_zoom(self.zoom_slider.value())
+        self._apply_zoom()
 
-    def _update_zoom(self, value: int) -> None:
-        percentage = round(value / _ZOOM_STEP) * _ZOOM_STEP
-        if percentage != value:
-            self.zoom_slider.setValue(percentage)
+    @property
+    def zoom_percent(self) -> float:
+        """Return the current bracket zoom percentage."""
+        return self._zoom_percent
+
+    def set_zoom(self, percentage: float, *, anchor: QPointF | None = None) -> None:
+        """Set the bracket zoom percentage, clamped to the supported range."""
+        self._zoom_percent = max(_MIN_ZOOM, min(_MAX_ZOOM, float(percentage)))
+        self._apply_zoom(anchor=anchor)
+
+    def _zoom_by(self, factor: float, anchor: QPointF) -> None:
+        if factor <= 0:
             return
-        center = self.graphics.mapToScene(self.graphics.viewport().rect().center())
-        scale = self._window_scale * percentage / _DEFAULT_ZOOM
+        self.set_zoom(self._zoom_percent * factor, anchor=anchor)
+
+    def _apply_zoom(self, *, anchor: QPointF | None = None) -> None:
+        viewport_transform = self.graphics.viewportTransform()
+        inverse, invertible = viewport_transform.inverted()
+        anchor_point = (
+            anchor if anchor is not None else QPointF(self.graphics.viewport().rect().center())
+        )
+        scene_point = (
+            inverse.map(anchor_point)
+            if invertible
+            else self.graphics.mapToScene(anchor_point.toPoint())
+        )
+        scale = self._window_scale * self._zoom_percent / _DEFAULT_ZOOM
         self.graphics.setTransform(QTransform.fromScale(scale, scale))
-        self.graphics.centerOn(center)
+        if anchor is None:
+            self.graphics.centerOn(scene_point)
+        else:
+            delta = self.graphics.viewportTransform().map(scene_point) - anchor_point
+            hbar = self.graphics.horizontalScrollBar()
+            vbar = self.graphics.verticalScrollBar()
+            hbar.setValue(hbar.value() + round(delta.x()))
+            vbar.setValue(vbar.value() + round(delta.y()))
         self.graphics._refresh_headings()
-        self.zoom_percentage.setText(f"{percentage}%")
+        self._refresh_zoom_badge()
+
+    def _refresh_zoom_badge(self) -> None:
+        rounded = round(self._zoom_percent)
+        self.zoom_badge.setText(f"{rounded}%")
+        self.zoom_badge.setVisible(self.recap.isHidden() and rounded != round(_DEFAULT_ZOOM))
 
     def reset_zoom(self) -> None:
         """Restore the default bracket zoom without changing the tournament."""
-        self.zoom_slider.setValue(_DEFAULT_ZOOM)
+        self.set_zoom(_DEFAULT_ZOOM)
 
     def _connect_keyboard(self) -> None:
-        for button in [self.undo_button, self.players_button, self.recap_button, self.back_button]:
+        for button in [
+            self.zoom_badge,
+            self.undo_button,
+            self.players_button,
+            self.recap_button,
+            self.back_button,
+        ]:
             self._button_shortcuts(button)
         undo = QShortcut(QKeySequence(QKeySequence.StandardKey.Undo), self)
         undo.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         undo.activated.connect(self.undo_button.click)
-        self.setTabOrder(self.zoom_slider, self.graphics)
+        self.setTabOrder(self.zoom_badge, self.graphics)
         self.setTabOrder(self.graphics, self.undo_button)
         self.setTabOrder(self.undo_button, self.players_button)
         self.setTabOrder(self.players_button, self.back_button)
-        self.setTabOrder(self.back_button, self.zoom_slider)
+        self.setTabOrder(self.back_button, self.zoom_badge)
 
     def _button_shortcuts(self, button: QPushButton) -> None:
         for key in [Qt.Key.Key_Return, Qt.Key.Key_Enter]:
@@ -469,8 +543,10 @@ class BracketView(QWidget):
         self.title_label.setText("Tournament Bracket" if locked else "Bracket Preview")
         self.hint_label.setText(
             "Tables are assigned automatically. Click an active match to report its winner."
+            " Use Ctrl+scroll or pinch to zoom."
             if locked
-            else "Scroll to see all rounds. Return to setup to edit the draw."
+            else "Scroll to see all rounds, or use Ctrl+scroll or pinch to zoom."
+            " Return to setup to edit the draw."
         )
         self.summary_label.set_event(
             draw.tournament_format,
@@ -514,8 +590,8 @@ class BracketView(QWidget):
         self.recap.setVisible(visible)
         self.status_label.setVisible(not visible)
         self.graphics.setVisible(not visible)
-        for widget in [self.zoom_label, self.zoom_slider, self.zoom_percentage, self.hint_label]:
-            widget.setVisible(not visible)
+        self.hint_label.setVisible(not visible)
+        self._refresh_zoom_badge()
         self.recap_button.setText("View &Bracket" if visible else "View &Recap")
         if visible:
             self.title_label.setText("Tournament")
@@ -587,6 +663,10 @@ class BracketView(QWidget):
         for card in self.match_cards.values():
             card.set_hold_highlight(yellow=self._hold_yellow)
 
+    @staticmethod
+    def _is_unused(match: PreviewMatch) -> bool:
+        return all(source.empty for source in match.slots)
+
     def _place_section(self, matches: list[PreviewMatch], top: float) -> float:
         if not matches:
             self._text("Loser of W1 advances to the grand final.", QPointF(20, top + 44))
@@ -598,6 +678,8 @@ class BracketView(QWidget):
         for round_number, group in rounds.items():
             x = 20 + (round_number - 1) * _COLUMN_STEP
             for index, match in enumerate(group):
+                if self._is_unused(match):
+                    continue
                 y = top + (index + 0.5) * height / len(group) - CARD_HEIGHT / 2
                 self._card(match, QRectF(x, y, CARD_WIDTH, CARD_HEIGHT))
         return top + height
@@ -607,7 +689,9 @@ class BracketView(QWidget):
         x = 20 + columns * _COLUMN_STEP
         upper = [rect.center().y() for key, rect in self.match_rects.items() if key.startswith("W")]
         lower = [rect.center().y() for key, rect in self.match_rects.items() if key.startswith("L")]
-        y = (sum(upper) / len(upper) + (sum(lower) / len(lower) if lower else max(upper) + 160)) / 2
+        upper_mid = (min(upper) + max(upper)) / 2
+        lower_mid = (min(lower) + max(lower)) / 2 if lower else max(upper) + 160
+        y = (upper_mid + lower_mid) / 2
         for match in draw.matches:
             if match.section == "Finals":
                 self._card(match, QRectF(x, y - CARD_HEIGHT / 2, CARD_WIDTH, CARD_HEIGHT))
@@ -617,7 +701,9 @@ class BracketView(QWidget):
         """Build the complete header once per draw, independently of the viewport."""
         columns: dict[float, tuple[str, QRectF]] = {}
         for match in draw.matches:
-            rectangle = self.match_rects[match.identifier]
+            rectangle = self.match_rects.get(match.identifier)
+            if rectangle is None:
+                continue
             section = "Final" if match.section == "Finals" else "Round"
             label = f"{section} {match.round_number}"
             column = QRectF(rectangle)
@@ -730,7 +816,7 @@ class BracketView(QWidget):
     ) -> bool:
         if any(source.empty for source in match.slots):
             return True
-        if center_message in {"Not needed", "Unused slot"}:
+        if center_message == "Not needed":
             return True
         return progress is not None and progress.status in {"completed", "forfeit", "no_contest"}
 
@@ -821,8 +907,6 @@ class BracketView(QWidget):
         )
 
     def _center_message(self, match: PreviewMatch, progress: MatchProgress | None) -> str | None:
-        if all(source.empty for source in match.slots):
-            return "Unused slot"
         if not match.conditional:
             return None
         if progress is not None and progress.status != "pending":
@@ -843,6 +927,8 @@ class BracketView(QWidget):
     def _draw_connectors(self, draw: Draw) -> None:
         matches = {match.identifier: match for match in draw.matches}
         for match in draw.matches:
+            if match.identifier not in self.match_rects:
+                continue
             if match.identifier == "RESET":
                 # Both F2 slots come from F1, so connect the cards once.
                 self._connector("GF", "RESET", None, loser=False)
