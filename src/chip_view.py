@@ -44,6 +44,7 @@ from match_card import (
     forfeit_red,
     muted_text,
 )
+from theme import propagate_font
 from tournament_summary import TournamentSummary
 from ui_metrics import (
     BODY_POINT_SIZE,
@@ -86,7 +87,7 @@ class _ResultDialog(QDialog):
         )
         font = QFont(self.font())
         font.setPointSizeF(font.pointSizeF() * OPERATOR_DIALOG_SCALE)
-        self.setFont(font)
+        propagate_font(self, font)
         margins = layout.contentsMargins()
         layout.setContentsMargins(
             round(margins.left() * OPERATOR_DIALOG_SCALE),

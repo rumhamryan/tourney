@@ -48,6 +48,7 @@ from chip_tournament import withdraw_player as withdraw_chip_player
 from chip_view import ChipView
 from player_entry import PlayerEntry
 from table_scheduler import SchedulingResult, schedule_tables
+from theme import apply_theme, propagate_font
 from tournament_file import (
     HoldRecord,
     ResultRecord,
@@ -70,6 +71,7 @@ from tournament_state import resume_player as resume_bracket_player
 from tournament_state import (
     withdraw_player as withdraw_bracket_player,
 )
+from ui_icons import app_window_icon, trophy_pixmap
 from ui_metrics import (
     BODY_POINT_SIZE,
     BUTTON_HEIGHT,
@@ -80,6 +82,7 @@ from ui_metrics import (
     REFERENCE_HEIGHT,
     REFERENCE_WIDTH,
 )
+from ui_widgets import DotGridWidget, FormatCardButton, ShortcutButton, section_divider
 
 _SCALE_CHANGE_THRESHOLD = 0.01
 _PLAYER_ROLE = Qt.ItemDataRole.UserRole
@@ -308,7 +311,7 @@ class _MessageDialog(QMessageBox):
         button_sizes = [button.sizeHint() for button in self.buttons()]
         font = QFont(self.font())
         font.setPointSizeF(font.pointSizeF() * OPERATOR_DIALOG_SCALE)
-        self.setFont(font)
+        propagate_font(self, font)
         for button, size in zip(self.buttons(), button_sizes, strict=True):
             button.setMinimumSize(
                 round(size.width() * OPERATOR_DIALOG_SCALE),
@@ -372,28 +375,54 @@ class MainMenu(QDialog):
         self._init_scheduling()
         self._ui_scale = -1.0
         self.setWindowTitle("Tourney")
+        self.setWindowIcon(app_window_icon())
+        apply_theme(self)
         self.setWindowFlag(Qt.WindowType.WindowMinMaxButtonsHint)
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
         self.setMinimumSize(640, 600)
         self.resize(1280, 800)
 
+        self.logo_label = QLabel()
+        self.logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.title_label = QLabel("Tourney")
         self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        subtitle = QLabel("Choose a tournament format.")
-        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.subtitle_label = QLabel("Choose a tournament format.")
+        self.subtitle_label.setObjectName("subtitleLabel")
+        self.subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self._build_menu_buttons()
-        self._build_layout(self.title_label, subtitle)
+        self._build_layout(self.title_label, self.subtitle_label)
         self._apply_scale()
 
         self.single_button.setFocus()
 
     def _build_menu_buttons(self) -> None:
-        self.single_button = QPushButton("&Single Elimination")
-        self.double_button = QPushButton("&Double Elimination")
-        self.chip_button = QPushButton("&Chip Tournament")
-        self.load_button = QPushButton("&Load Tournament")
+        self.single_button = FormatCardButton(
+            "&Single Elimination",
+            "single",
+            meta="2–64 players",
+            description="One loss eliminates a player. Fast knockout bracket to the final.",
+        )
+        self.double_button = FormatCardButton(
+            "&Double Elimination",
+            "double",
+            meta="2–64 players",
+            description=(
+                "Two losses to eliminate. Full winners' & losers' brackets with grand final reset."
+            ),
+        )
+        self.chip_button = FormatCardButton(
+            "&Chip Tournament",
+            "chip",
+            meta="1–10 starting chips",
+            description=(
+                "Random fair pairings each round. Lose a match, lose a chip — last chips win."
+            ),
+        )
+        self.load_button = ShortcutButton("&Load Tournament", "Ctrl+O")
         self.exit_button = QPushButton("E&xit")
+        self.exit_button.setObjectName("ghostButton")
+        self.exit_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.single_button.clicked.connect(self._select_single)
         self.double_button.clicked.connect(self._select_double)
         self.chip_button.clicked.connect(self._select_chip)
@@ -423,8 +452,11 @@ class MainMenu(QDialog):
         self._pending_status = ""
         self._saving = False
 
+    def _format_buttons(self) -> tuple[FormatCardButton, ...]:
+        return (self.single_button, self.double_button, self.chip_button)
+
     def _build_layout(self, title: QLabel, subtitle: QLabel) -> None:
-        self.menu_page = QWidget()
+        self.menu_page = DotGridWidget()
         self._menu_layout = QVBoxLayout(self.menu_page)
         self._menu_content = QWidget()
         self._menu_content.setFixedWidth(540)
@@ -434,18 +466,32 @@ class MainMenu(QDialog):
         self._menu_layout.addStretch()
         self._menu_layout.addWidget(self._menu_content, 0, Qt.AlignmentFlag.AlignHCenter)
         self._menu_layout.addStretch()
+        layout.addWidget(self.logo_label, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(title)
         layout.addWidget(subtitle)
-        layout.addSpacing(8)
-        for button in self._menu_buttons():
-            button.setMinimumHeight(40)
+        layout.addSpacing(12)
+        for button in self._format_buttons():
             button.setAutoDefault(True)
             layout.addWidget(button)
+        layout.addSpacing(8)
+        layout.addWidget(section_divider())
+        layout.addSpacing(4)
+        layout.addLayout(self._build_menu_footer())
         self.setTabOrder(self.single_button, self.double_button)
         self.setTabOrder(self.double_button, self.chip_button)
         self.setTabOrder(self.chip_button, self.load_button)
         self.setTabOrder(self.load_button, self.exit_button)
         self._build_pages()
+
+    def _build_menu_footer(self) -> QHBoxLayout:
+        self._menu_footer_row = QHBoxLayout()
+        self._menu_footer_row.setContentsMargins(0, 0, 0, 0)
+        self._menu_footer_row.setSpacing(12)
+        self.load_button.setAutoDefault(True)
+        self.exit_button.setAutoDefault(True)
+        self._menu_footer_row.addWidget(self.load_button, 1)
+        self._menu_footer_row.addWidget(self.exit_button)
+        return self._menu_footer_row
 
     def _build_pages(self) -> None:
         self.player_entry = PlayerEntry()
@@ -492,17 +538,29 @@ class MainMenu(QDialog):
         self._ui_scale = scale
         font = QFont(self.font())
         font.setPointSizeF(BODY_POINT_SIZE * scale)
-        self.setFont(font)
+        application = QApplication.instance()
+        if isinstance(application, QApplication):
+            application.setFont(font)
+        propagate_font(self, font)
         heading = QFont(font)
-        heading.setPointSizeF(40 * scale)
+        heading.setPointSizeF(38 * scale)
         heading.setBold(True)
         self.title_label.setFont(heading)
-        self._menu_content.setFixedWidth(round(720 * scale))
-        self._menu_content_layout.setSpacing(round(LAYOUT_SPACING * scale))
+        self.logo_label.setPixmap(trophy_pixmap(round(60 * scale), framed=True))
         margin = round(PAGE_MARGIN * scale)
+        menu_width = min(round(820 * scale), max(480, self.width() - 2 * margin))
+        self._menu_content.setFixedWidth(menu_width)
+        self._menu_content_layout.setSpacing(round(LAYOUT_SPACING * scale * 0.85))
+        self._menu_footer_row.setSpacing(round(12 * scale))
         self._menu_layout.setContentsMargins(margin, margin, margin, margin)
-        for button in self._menu_buttons():
-            button.setMinimumHeight(round(BUTTON_HEIGHT * scale))
+        card_font = QFont(font)
+        card_font.setBold(True)
+        for card_button in self._format_buttons():
+            card_button.setFont(card_font)
+            card_button.apply_scale(scale)
+        self.load_button.setMinimumHeight(round(BUTTON_HEIGHT * scale))
+        self.exit_button.setMinimumHeight(round(BUTTON_HEIGHT * scale))
+        self.exit_button.setMinimumWidth(round(132 * scale))
         self.player_entry._apply_scale(scale)
         self.bracket_view._apply_scale(scale)
         self.chip_view._apply_scale(scale)
@@ -1137,6 +1195,8 @@ def main() -> int:
     """Show the main menu and run the desktop application's event loop."""
     application = QApplication(sys.argv)
     application.setApplicationName("Tourney")
+    application.setWindowIcon(app_window_icon())
+    apply_theme(application)
     window = MainMenu()
     window.showMaximized()
     return application.exec()

@@ -44,6 +44,7 @@ from match_card import (
     MatchCardSlot,
     muted_text,
 )
+from theme import propagate_font
 from tournament_state import (
     _MAX_TABLES,
     MatchProgress,
@@ -253,7 +254,7 @@ class _ResultDialog(QDialog):
         )
         font = QFont(self.font())
         font.setPointSizeF(font.pointSizeF() * OPERATOR_DIALOG_SCALE)
-        self.setFont(font)
+        propagate_font(self, font)
         margins = layout.contentsMargins()
         layout.setContentsMargins(
             round(margins.left() * OPERATOR_DIALOG_SCALE),

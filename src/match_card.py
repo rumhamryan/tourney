@@ -3,11 +3,22 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QColor, QFont, QKeySequence, QPalette, QResizeEvent, QShortcut
+from PySide6.QtCore import QEvent, QRectF, Qt
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPaintEvent,
+    QPalette,
+    QResizeEvent,
+    QShortcut,
+)
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from chip_recap import _winner_green
+from theme import THEME
 from tournament_state import _timer_text
 from ui_metrics import BODY_POINT_SIZE, CARD_HEIGHT, CARD_WIDTH
 
@@ -15,6 +26,8 @@ HOLD_YELLOW = "#facc15"
 HOLD_WHITE = "#ffffff"
 HOLD_BLINK_MS = 800
 _LIGHT_BACKGROUND_THRESHOLD = 128
+_CARD_RADIUS = 10.0
+_ACCENT_BAR_WIDTH = 4.0
 
 BadgeKind = Literal["default", "active", "hold"]
 
@@ -26,7 +39,7 @@ def forfeit_red(background: QColor) -> str:
 
 def muted_text(background: QColor) -> str:
     """Return a muted grey foreground hex color for finished or inactive card contents."""
-    return "#6b7280" if background.lightness() >= _LIGHT_BACKGROUND_THRESHOLD else "#9ca3af"
+    return "#6b7280" if background.lightness() >= _LIGHT_BACKGROUND_THRESHOLD else THEME.text_dim
 
 
 def card_label(text: str, *, bold: bool = False) -> QLabel:
@@ -122,48 +135,99 @@ class MatchCard(QPushButton):
             self.setPalette(palette)
         configure_keyboard_button(self)
         self.identifier = data.identifier
+        self.badge_kind = data.badge_kind
         self.clickable = data.clickable
         self.muted = data.muted
         self.finalized = data.finalized
         self.held_players = data.held_players
         self._started_at_ms = data.started_at_ms
         self._finished_at_ms = data.finished_at_ms
-        self._apply_stylesheet(muted=data.muted, finalized=data.finalized)
+        self._accent_color = self._resolve_accent_color(data)
+        self._apply_stylesheet(data)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setContentsMargins(14, 10, 14, 8)
+        layout.setSpacing(2)
         layout.addLayout(self._build_header(data))
         self.message_label: ElidedLabel | None = None
+        self.vs_label: QLabel | None = None
         self.player_labels = self._build_center(data, layout)
         self._build_footer(layout)
         self.set_interactive(data.clickable)
         self._set_accessible_name(data)
 
-    def _apply_stylesheet(self, *, muted: bool, finalized: bool) -> None:
+    @staticmethod
+    def _resolve_accent_color(data: MatchCardData) -> str | None:
+        if data.badge_kind == "active":
+            return THEME.accent
+        if data.badge_kind == "hold":
+            return THEME.hold_accent
+        return None
+
+    def _card_surface_colors(self, data: MatchCardData) -> tuple[str, str, str]:
+        if data.badge_kind == "active":
+            return THEME.active_bg, THEME.active_hover, THEME.accent_border
+        if data.badge_kind == "hold":
+            return THEME.hold_bg, THEME.hold_hover, THEME.hold_border
+        if data.finalized:
+            return THEME.card_final, THEME.card_final, THEME.border
+        return THEME.card, THEME.card_hover, THEME.border
+
+    def _apply_stylesheet(self, data: MatchCardData) -> None:
+        bg, hover_bg, border = self._card_surface_colors(data)
         grey = muted_text(self.palette().base().color())
-        border = grey if finalized else "white"
+        text_color = grey if data.muted else THEME.text
         style = (
-            f"QPushButton {{ background: palette(base); border: 2px solid {border};"
-            " padding: 12px; }"
-            "QPushButton:focus { border: 2px solid palette(highlight); }"
+            f"QPushButton {{ background-color: {bg}; border: 1px solid {border};"
+            f" border-radius: {int(_CARD_RADIUS)}px; padding: 0px; }}"
+            f"QPushButton:hover:enabled {{ background-color: {hover_bg};"
+            f" border-color: {self._accent_color or THEME.border_strong}; }}"
+            f"QPushButton:focus {{ border: 2px solid {THEME.accent}; }}"
+            f"QLabel, QLabel:disabled {{ color: {text_color}; background: transparent; }}"
         )
-        if muted:
-            style += f"QLabel, QLabel:disabled {{ color: {grey}; }}"
-        else:
-            # Keep active and waiting cards at full brightness even when disabled.
-            style += f"QLabel:disabled {{ color: {self.palette().text().color().name()}; }}"
         self.setStyleSheet(style)
+
+    def _badge_stylesheet(self, kind: BadgeKind, *, text_color: str) -> str:
+        if kind == "active":
+            return (
+                f"color: {text_color}; background-color: {THEME.accent_soft};"
+                f" border: 1px solid {THEME.accent_border}; border-radius: 9px;"
+                " padding: 1px 8px;"
+            )
+        if kind == "hold":
+            return (
+                f"color: {text_color}; background-color: {THEME.hold_soft};"
+                f" border: 1px solid {THEME.hold_border}; border-radius: 9px;"
+                " padding: 1px 8px;"
+            )
+        return (
+            f"color: {text_color}; background-color: {THEME.button_bg};"
+            f" border: 1px solid {THEME.border}; border-radius: 9px;"
+            " padding: 1px 8px;"
+        )
 
     def _build_header(self, data: MatchCardData) -> QHBoxLayout:
         header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(6)
         self.identifier_label = card_label(data.identifier, bold=True)
+        id_color = THEME.text_dim if data.finalized else THEME.text_muted
+        self.identifier_label.setStyleSheet(
+            f"color: {id_color}; background: transparent; border: 1px solid transparent;"
+            " padding: 1px 0px;"
+        )
         header.addWidget(self.identifier_label)
         header.addStretch()
         self.badge_label = card_label(data.badge, bold=True)
-        if data.badge_kind == "active":
-            green = _winner_green(self.palette().base().color())
-            self.badge_label.setStyleSheet(f"color: {green};")
-        elif data.badge_kind == "hold":
-            self.badge_label.setStyleSheet(f"color: {HOLD_YELLOW};")
+        if data.badge:
+            if data.badge_kind == "active":
+                badge_color = _winner_green(self.palette().base().color())
+            elif data.badge_kind == "hold":
+                badge_color = HOLD_YELLOW
+            else:
+                badge_color = THEME.text_dim if data.finalized else THEME.text_muted
+            self.badge_label.setStyleSheet(
+                self._badge_stylesheet(data.badge_kind, text_color=badge_color)
+            )
         header.addWidget(self.badge_label)
         return header
 
@@ -179,24 +243,51 @@ class MatchCard(QPushButton):
         green = _winner_green(base)
         red = forfeit_red(base)
         labels: list[ElidedLabel] = []
-        for slot in data.players:
+        for index, slot in enumerate(data.players):
             label = ElidedLabel(slot.text, bold=slot.winner)
             label.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
             if slot.winner:
-                label.setStyleSheet(f"color: {green};")
+                label.setStyleSheet(f"color: {green}; background: transparent;")
             elif slot.forfeited:
-                label.setStyleSheet(f"color: {red};")
+                label.setStyleSheet(f"color: {red}; background: transparent;")
             labels.append(label)
             layout.addWidget(label)
+            if index == 0:
+                vs = card_label("vs")
+                vs.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                vs.setStyleSheet(f"color: {THEME.text_dim}; background: transparent;")
+                self.vs_label = vs
+                layout.addWidget(vs)
         return labels
 
     def _build_footer(self, layout: QVBoxLayout) -> None:
         footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
         footer.addStretch()
         self.timer_label = card_label("")
+        self.timer_label.setStyleSheet(f"color: {THEME.text_muted}; background: transparent;")
         footer.addWidget(self.timer_label, 0, Qt.AlignmentFlag.AlignRight)
         layout.addLayout(footer)
         self.refresh_timer()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        if self._accent_color is None:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        clip = QPainterPath()
+        clip.addRoundedRect(
+            QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5),
+            _CARD_RADIUS,
+            _CARD_RADIUS,
+        )
+        painter.setClipPath(clip)
+        painter.fillRect(
+            QRectF(0.0, 0.0, _ACCENT_BAR_WIDTH, float(self.height())),
+            QColor(self._accent_color),
+        )
+        painter.end()
 
     def _set_accessible_name(self, data: MatchCardData) -> None:
         parts = [data.identifier]
@@ -219,7 +310,7 @@ class MatchCard(QPushButton):
         """Toggle the blinking highlight color on held match cards."""
         if self.held_players:
             color = HOLD_YELLOW if yellow else HOLD_WHITE
-            self.badge_label.setStyleSheet(f"color: {color};")
+            self.badge_label.setStyleSheet(self._badge_stylesheet("hold", text_color=color))
 
     def refresh_timer(self) -> None:
         """Refresh the elapsed or frozen timer text."""
@@ -240,7 +331,10 @@ class MatchCard(QPushButton):
             self.setFixedHeight(height)
         for label in self.findChildren(QLabel):
             label_font = QFont(label.font())
-            label_font.setPointSizeF(BODY_POINT_SIZE * scale)
+            if label in (self.vs_label, self.identifier_label, self.badge_label, self.timer_label):
+                label_font.setPointSizeF(14.0 * scale)
+            else:
+                label_font.setPointSizeF(BODY_POINT_SIZE * scale)
             label.setFont(label_font)
 
     def slot_center_y(self, slot: int) -> float:

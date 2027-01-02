@@ -1187,6 +1187,7 @@ _RED_HEXES = {"#dc2626", "#f87171"}
 
 def test_standardized_bracket_card_states(window: MainMenu) -> None:
     from bracket_preview import build_preview
+    from theme import THEME
     from tournament_state import MatchProgress, TournamentState, withdraw_player
 
     draw = build_preview(["A", "B", "C", "D"], "Double Elimination")
@@ -1203,15 +1204,18 @@ def test_standardized_bracket_card_states(window: MainMenu) -> None:
     window.bracket_view.show_tournament(withdraw_player(state, 3))
     cards = window.bracket_view.match_cards
     assert cards["W1"].badge_label.text() == "Complete" and cards["W1"].muted
-    assert cards["W1"].finalized and "border: 2px solid #" in cards["W1"].styleSheet()
+    assert cards["W1"].finalized
+    assert f"background-color: {THEME.card_final}" in cards["W1"].styleSheet()
     assert cards["W1"].player_labels[0].palette().windowText().color().name() in _GREEN_HEXES
     assert cards["W2"].badge_label.text() == "Forfeit" and cards["W2"].muted
-    assert cards["W2"].finalized and "border: 2px solid #" in cards["W2"].styleSheet()
+    assert cards["W2"].finalized
+    assert f"background-color: {THEME.card_final}" in cards["W2"].styleSheet()
     assert cards["W2"].player_labels[0].palette().windowText().color().name() in _GREEN_HEXES
     assert cards["W2"].player_labels[1].palette().windowText().color().name() in _RED_HEXES
     assert cards["W2"].player_labels[1].text() == "D"
     assert cards["W3"].badge_label.text() == "Waiting" and not cards["W3"].muted
-    assert not cards["W3"].finalized and "border: 2px solid white" in cards["W3"].styleSheet()
+    assert not cards["W3"].finalized
+    assert f"background-color: {THEME.card}" in cards["W3"].styleSheet()
     assert cards["RESET"].message_label is not None
     assert cards["RESET"].message_label.text() == "If loser's finalist wins F1"
     assert cards["RESET"].muted and not cards["RESET"].finalized
@@ -1221,6 +1225,7 @@ def test_standardized_chip_card_states(window: MainMenu) -> None:
     from chip_tournament import record_result as record_chip
     from chip_tournament import start_tournament
     from chip_tournament import withdraw_player as withdraw_chip
+    from theme import THEME
 
     chip_state = start_tournament(["A", "B", "C", "D"], [2] * 4, 1)
     first_match, second_match = chip_state.rounds[0].matches
@@ -1233,7 +1238,8 @@ def test_standardized_chip_card_states(window: MainMenu) -> None:
     waiting_card = window.chip_view.match_cards[second_match.identifier]
     assert waiting_card.badge_label.text() in {"Table 1", "Waiting"}
     assert not waiting_card.muted and not waiting_card.finalized
-    assert "border: 2px solid white" in waiting_card.styleSheet()
+    expected_bg = THEME.active_bg if waiting_card.badge_kind == "active" else THEME.card
+    assert f"background-color: {expected_bg}" in waiting_card.styleSheet()
 
     window.chip_view.show_tournament(
         record_chip(withdrawn, second_match.identifier, second_match.players[0])

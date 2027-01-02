@@ -3109,8 +3109,13 @@ def test_full_hd_controls_are_readable_and_menu_is_centered(
         assert button.font().pointSizeF() >= minimum_font_points
         assert button.height() >= minimum_button_height
         assert button.width() <= maximum_menu_width
+    for button in [menu.single_button, menu.double_button, menu.chip_button]:
         center = button.mapTo(menu, button.rect().center())
         assert abs(center.x() - menu.rect().center().x()) <= 1
+    footer_left = menu.load_button.mapTo(menu, QPoint(0, 0)).x()
+    footer_right = menu.exit_button.mapTo(menu, QPoint(menu.exit_button.width(), 0)).x()
+    assert footer_right - footer_left <= maximum_menu_width
+    assert abs((footer_left + footer_right) / 2 - menu.rect().center().x()) <= 1
     menu.single_button.click()
     for widget in [menu.player_entry.name_input, menu.player_entry.table_count_input]:
         assert widget.font().pointSizeF() >= minimum_font_points
