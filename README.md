@@ -112,12 +112,16 @@ in the bracket.
 
 Click an active matchup and select the winner. The loser loses **one chip**;
 the winner keeps their current chips. A player who reaches zero is marked
-**Eliminated**. After every match in the round finishes, Tourney creates the
-next round's pairings automatically.
+**Eliminated**. Finished matches and forfeits in the current round move to a
+collapsible **Completed this round** table beneath the active matchup grid
+(defaulting to **Newest first**), while after every match in the round finishes
+Tourney creates the next round's pairings automatically.
 
-Use the dropdown beside **Matchups** to review past rounds, newest first.
-Past results are read-only, and the leaderboard stays current. Select the
-round marked **(current)** at the top of the list to resume entering results.
+Use the dropdown beside **Matchups** to review past rounds in the same
+completed-results table (defaulting to **Oldest first**), with a sort selector
+to switch between **Newest first** and **Oldest first**. Past results are
+read-only, and the leaderboard stays current. Select the round marked
+**(current)** at the top of the list to resume entering results.
 
 New rounds avoid a player's last played opponent, even if a bye fell between
 their matches. A rematch is allowed only when needed to complete a round while

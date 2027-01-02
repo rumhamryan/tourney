@@ -195,24 +195,32 @@ def test_chip_round_selector_browses_results_and_returns_to_live_play(
     ]
     original = menu.document
     selector.setCurrentIndex(1)
-    assert set(view.match_cards) == {"R2M1", "R2M2"}
+    assert not view.match_cards and view.match_scroll.isHidden()
+    assert not view.completed_pane.isHidden() and view.completed_toggle.isHidden()
+    assert view.completed_heading.text() == "Completed in Round 2 (2)"
+    assert view.completed_sort.currentText() == "Oldest first"
+    assert {
+        row.text(0)
+        for i in range(view.completed_table.topLevelItemCount())
+        if (row := view.completed_table.topLevelItem(i)) is not None
+    } == {"R2M1", "R2M2"}
     selector.setCurrentIndex(2)
     QApplication.processEvents()
-    assert set(view.match_cards) == {"R1M1", "R1M2"}
-    card = view.match_cards["R1M1"]
-    assert not card.isEnabled()
-    assert not any(label.text().startswith("Winner:") for label in card.findChildren(QLabel))
-    assert "Winner: Player 1" in card.accessibleName()
-    winner, loser = card.player_labels
-    assert winner.palette().windowText().color().name() in {"#15803d", "#4ade80"}
-    assert loser.palette().windowText().color() != winner.palette().windowText().color()
-    assert winner.font().pointSizeF() == view.font().pointSizeF()
-    with patch("chip_view._ResultDialog") as dialog:
-        card.click()
-        dialog.assert_not_called()
+    assert not view.match_cards and view.match_scroll.isHidden()
+    assert view.completed_heading.text() == "Completed in Round 1 (2)"
+    rows = {
+        row.text(0): row
+        for i in range(view.completed_table.topLevelItemCount())
+        if (row := view.completed_table.topLevelItem(i)) is not None
+    }
+    assert set(rows) == {"R1M1", "R1M2"}
+    assert rows["R1M1"].data(1, Qt.ItemDataRole.UserRole) == (["Player 1", "Player 2"], 0)
+    assert "winner: Player 1" in rows["R1M1"].data(1, Qt.ItemDataRole.AccessibleTextRole)
+    assert rows["R1M1"].text(2) == "Complete"
     selector.setCurrentIndex(0)
     assert menu.document is original
-    assert set(view.match_cards) == {"R3M2"}
+    assert view.completed_sort.currentText() == "Newest first"
+    assert not view.match_scroll.isHidden() and set(view.match_cards) == {"R3M2"}
     assert view.match_cards["R3M2"].isEnabled()
     _choose_chip_winner(menu, "R3M2")
     assert selector.currentText() == "Round 4 (current)"
@@ -233,13 +241,20 @@ def test_chip_round_history_shows_bye_and_forfeit_and_respects_read_only(
     view.round_selector.setCurrentIndex(1)
     QApplication.processEvents()
     assert view.bye_label.text() == f"Round 1 bye: {state.players[first.bye_index].name}"
-    card = view.match_cards["R1M1"]
-    assert "Forfeit" in card.accessibleName()
-    assert f"Winner: {state.players[winner].name}" in card.accessibleName()
-    assert card.player_labels[1].palette().windowText().color().name() in {"#15803d", "#4ade80"}
+    assert not view.match_cards and view.match_scroll.isHidden()
+    row = view.completed_table.topLevelItem(0)
+    assert row is not None and row.text(0) == "R1M1" and row.text(2) == "Forfeit"
+    assert row.foreground(2).color().name() in {"#dc2626", "#f87171"}
+    assert row.data(1, Qt.ItemDataRole.UserRole) == (
+        [state.players[loser].name, state.players[winner].name],
+        1,
+    )
+    assert f"winner: {state.players[winner].name}" in row.data(
+        1, Qt.ItemDataRole.AccessibleTextRole
+    )
     view.round_selector.setCurrentIndex(0)
     assert not view.bye_label.text()
-    assert not view.match_cards["R2M1"].isEnabled()
+    assert not view.match_scroll.isHidden() and not view.match_cards["R2M1"].isEnabled()
     view.round_selector.setCurrentIndex(1)
     view.show_tournament(state)
     assert view.round_selector.count() == 1

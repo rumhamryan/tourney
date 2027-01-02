@@ -3,6 +3,7 @@
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
+    QColor,
     QFont,
     QFontMetrics,
     QKeySequence,
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from chip_recap import ChipRecapView
+from chip_recap import ChipRecapView, _duration, _PlayersDelegate
 from chip_tournament import (
     ChipMatch,
     ChipTournament,
@@ -40,6 +41,8 @@ from match_card import (
     MatchCardSlot,
     card_label,
     configure_keyboard_button,
+    forfeit_red,
+    muted_text,
 )
 from tournament_summary import TournamentSummary
 from ui_metrics import (
@@ -116,15 +119,8 @@ class _ResultDialog(QDialog):
         self.accept()
 
 
-def _chip_held_players(
-    state: ChipTournament, match: ChipMatch, *, historical: bool
-) -> tuple[int, ...]:
-    if (
-        historical
-        or match.table_number is not None
-        or match.winner_index is not None
-        or match.disposition == "cancelled"
-    ):
+def _chip_held_players(state: ChipTournament, match: ChipMatch) -> tuple[int, ...]:
+    if match.table_number is not None:
         return ()
     return tuple(index for index in match.players if state.players[index].on_hold)
 
@@ -132,23 +128,12 @@ def _chip_held_players(
 def _chip_badge(match: ChipMatch, *, held: bool) -> tuple[str, BadgeKind]:
     if match.table_number is not None:
         return f"Table {match.table_number}", "active"
-    if match.disposition in {"forfeit", "cancelled"}:
-        return "Forfeit", "default"
-    if match.winner_index is not None:
-        return "Complete", "default"
     if held:
         return "On Hold", "hold"
     return "Waiting", "default"
 
 
-def _chip_match_status(state: ChipTournament, match: ChipMatch, *, historical: bool) -> str:
-    if match.disposition == "forfeit" and not historical:
-        loser = next(index for index in match.players if index != match.winner_index)
-        return f"Forfeit · {state.players[loser].name} withdrew"
-    if match.winner_index is not None:
-        return f"Winner: {state.players[match.winner_index].name}"
-    if match.disposition == "cancelled":
-        return "Forfeit · Tournament finished"
+def _chip_match_status(state: ChipTournament, match: ChipMatch) -> str:
     if match.table_number:
         return "In progress"
     if any(state.players[index].on_hold for index in match.players):
@@ -156,45 +141,91 @@ def _chip_match_status(state: ChipTournament, match: ChipMatch, *, historical: b
     return "Waiting for a table"
 
 
-def _chip_slot(state: ChipTournament, match: ChipMatch, index: int) -> MatchCardSlot:
-    winner = index == match.winner_index
-    forfeited = (match.disposition == "forfeit" and not winner) or (
-        match.disposition == "cancelled" and state.players[index].withdrawn_round is not None
-    )
-    return MatchCardSlot(state.players[index].name, winner=winner, forfeited=forfeited)
-
-
-def _chip_card_data(state: ChipTournament, match: ChipMatch, *, historical: bool) -> MatchCardData:
-    held_players = _chip_held_players(state, match, historical=historical)
+def _chip_card_data(state: ChipTournament, match: ChipMatch) -> MatchCardData:
+    held_players = _chip_held_players(state, match)
     hold_starts = [
         value
         for index in held_players
         if (value := state.players[index].hold_started_at_ms) is not None
     ]
-    if hold_starts:
-        started_at_ms: int | None = min(hold_starts)
-        finished_at_ms: int | None = None
-    else:
-        started_at_ms = match.started_at_ms
-        finished_at_ms = match.finished_at_ms
+    started_at_ms = min(hold_starts) if hold_starts else match.started_at_ms
     badge, badge_kind = _chip_badge(match, held=bool(held_players))
-    accessible_status = _chip_match_status(state, match, historical=historical)
     first, second = match.players
-    slots = (_chip_slot(state, match, first), _chip_slot(state, match, second))
-    finalized = match.winner_index is not None or match.disposition in {"forfeit", "cancelled"}
+    slots = (MatchCardSlot(state.players[first].name), MatchCardSlot(state.players[second].name))
     return MatchCardData(
         identifier=match.identifier,
         players=slots,
         badge=badge,
         badge_kind=badge_kind,
-        accessible_status=accessible_status,
+        accessible_status=_chip_match_status(state, match),
         started_at_ms=started_at_ms,
-        finished_at_ms=finished_at_ms,
-        clickable=not historical and (match.table_number is not None or bool(held_players)),
-        muted=finalized,
-        finalized=finalized,
+        finished_at_ms=None,
+        clickable=match.table_number is not None or bool(held_players),
+        muted=False,
+        finalized=False,
         held_players=held_players,
     )
+
+
+_MAX_WIDGET_HEIGHT = 16_777_215
+_COMPLETED_TOP_MARGIN = 6
+
+
+def _is_completed_match(match: ChipMatch) -> bool:
+    return match.winner_index is not None or match.disposition in {"forfeit", "cancelled"}
+
+
+def _sort_completed(
+    completed: list[tuple[int, ChipMatch]], *, newest_first: bool
+) -> list[ChipMatch]:
+    if newest_first:
+        ordered = sorted(
+            completed,
+            key=lambda entry: (
+                entry[1].finished_at_ms is not None,
+                entry[1].finished_at_ms if entry[1].finished_at_ms is not None else -1,
+                entry[0],
+            ),
+            reverse=True,
+        )
+    else:
+        ordered = sorted(
+            completed,
+            key=lambda entry: (
+                entry[1].finished_at_ms is None,
+                entry[1].finished_at_ms if entry[1].finished_at_ms is not None else 0,
+                entry[0],
+            ),
+        )
+    return [match for _, match in ordered]
+
+
+def _completed_duration(match: ChipMatch) -> str:
+    if match.started_at_ms is None or match.finished_at_ms is None:
+        return "—"
+    return _duration(match.finished_at_ms - match.started_at_ms)
+
+
+def _completed_row(state: ChipTournament, match: ChipMatch, base: QColor) -> QTreeWidgetItem:
+    first, second = match.players
+    names = [state.players[first].name, state.players[second].name]
+    players_text = f"{names[0]} vs {names[1]}"
+    winner_pos = 0 if match.winner_index == first else 1 if match.winner_index == second else None
+    forfeit = match.disposition in {"forfeit", "cancelled"}
+    result_text = "Forfeit" if forfeit else "Complete"
+    item = QTreeWidgetItem(
+        [match.identifier, players_text, result_text, _completed_duration(match)]
+    )
+    item.setData(1, Qt.ItemDataRole.UserRole, (names, winner_pos))
+    summary = (
+        f"{players_text}, winner: {names[winner_pos]}" if winner_pos is not None else players_text
+    )
+    item.setData(1, Qt.ItemDataRole.AccessibleTextRole, summary)
+    item.setTextAlignment(3, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    grey = QColor(muted_text(base))
+    item.setForeground(2, QColor(forfeit_red(base)) if forfeit else grey)
+    item.setForeground(3, grey)
+    return item
 
 
 class ChipView(QWidget):
@@ -301,6 +332,8 @@ class ChipView(QWidget):
         self.round_selector.currentIndexChanged.connect(self._show_matches)
         header.addWidget(self.round_selector)
         layout.addLayout(header)
+        self.match_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.match_splitter.setChildrenCollapsible(False)
         self.match_scroll = QScrollArea()
         self.match_scroll.setWidgetResizable(True)
         self._match_content = QWidget()
@@ -309,11 +342,79 @@ class ChipView(QWidget):
         self._grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.match_scroll.setWidget(self._match_content)
         self.match_scroll.viewport().installEventFilter(self)
-        layout.addWidget(self.match_scroll, 1)
+        self.match_splitter.addWidget(self.match_scroll)
+        self._build_completed_pane()
+        self.match_splitter.addWidget(self.completed_pane)
+        self.match_splitter.setStretchFactor(0, 3)
+        self.match_splitter.setStretchFactor(1, 1)
+        layout.addWidget(self.match_splitter, 1)
         self.splitter.addWidget(pane)
 
+    def _build_completed_pane(self) -> None:
+        self._showing_current = True
+        self._completed_collapsed = False
+        self._completed_panel_height: int | None = None
+        self._current_newest_first = True
+        self._previous_newest_first = False
+        self._completed_matches: list[tuple[int, ChipMatch]] = []
+        self.completed_pane = QWidget()
+        self._completed_layout = QVBoxLayout(self.completed_pane)
+        self._completed_layout.setContentsMargins(0, _COMPLETED_TOP_MARGIN, 0, 0)
+        self._completed_layout.setSpacing(6)
+        self._completed_layout.addLayout(self._build_completed_header())
+        self.completed_table = self._build_completed_table()
+        self._completed_layout.addWidget(self.completed_table, 1)
+        self.completed_pane.hide()
+
+    def _build_completed_header(self) -> QHBoxLayout:
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        self.completed_toggle = QPushButton()
+        self.completed_toggle.setFlat(True)
+        self.completed_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.completed_toggle.setStyleSheet(
+            "QPushButton { text-align: left; border: none; padding: 2px 0px; }"
+        )
+        self.completed_toggle.clicked.connect(self._toggle_completed_pane)
+        header.addWidget(self.completed_toggle)
+        self.completed_heading = card_label("", bold=True)
+        self.completed_heading.hide()
+        header.addWidget(self.completed_heading)
+        header.addStretch(1)
+        self.completed_sort = QComboBox()
+        self.completed_sort.setAccessibleName("Completed match sort order")
+        self.completed_sort.setToolTip("Sort completed matches by finish time.")
+        self.completed_sort.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.completed_sort.addItems(["Newest first", "Oldest first"])
+        self.completed_sort.currentIndexChanged.connect(self._on_completed_sort_changed)
+        header.addWidget(self.completed_sort)
+        return header
+
+    @staticmethod
+    def _build_completed_table() -> QTreeWidget:
+        table = QTreeWidget()
+        table.setAccessibleName("Completed matches this round")
+        table.setColumnCount(4)
+        table.setHeaderLabels(["Match", "Players", "Result", "Duration"])
+        table.setRootIsDecorated(False)
+        table.setAlternatingRowColors(True)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setItemDelegateForColumn(1, _PlayersDelegate(table))
+        header = table.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        return table
+
     def _connect_keyboard(self) -> None:
-        for button in [self.undo_button, self.players_button, self.back_button]:
+        for button in [
+            self.undo_button,
+            self.players_button,
+            self.back_button,
+            self.completed_toggle,
+        ]:
             configure_keyboard_button(button)
         self.save_action = QAction("Save As…", self)
         self.save_action.setShortcut(QKeySequence(QKeySequence.StandardKey.SaveAs))
@@ -340,6 +441,14 @@ class ChipView(QWidget):
         self.match_scroll.setMinimumWidth(round(400 * scale))
         for button in [self.undo_button, self.players_button, self.back_button]:
             button.setMinimumHeight(round(BUTTON_HEIGHT * scale))
+        completed_font = QFont(self.font())
+        completed_font.setPointSizeF(BODY_POINT_SIZE * scale)
+        completed_font.setBold(True)
+        self.completed_toggle.setFont(completed_font)
+        self.completed_heading.setFont(completed_font)
+        self.completed_table.setMinimumHeight(round(100 * scale))
+        if self._showing_current and self._completed_collapsed:
+            self.completed_pane.setMaximumHeight(self._collapsed_completed_height())
         for card in self.match_cards.values():
             card.apply_scale(scale)
         self._reflow()
@@ -426,18 +535,121 @@ class ChipView(QWidget):
             card.hide()
             card.deleteLater()
         self.match_cards.clear()
-        for match in round_.matches:
-            if current and match.winner_index is not None and match.disposition != "forfeit":
+        self._showing_current = current
+        completed: list[tuple[int, ChipMatch]] = []
+        for match_position, match in enumerate(round_.matches):
+            if not current or _is_completed_match(match):
+                completed.append((match_position, match))
                 continue
-            card = MatchCard(
-                _chip_card_data(state, match, historical=not current), self._match_content
-            )
-            if current:
-                self._connect_card(card, match)
+            card = MatchCard(_chip_card_data(state, match), self._match_content)
+            self._connect_card(card, match)
             self.match_cards[match.identifier] = card
+        self._populate_completed(state, completed, round_number=round_.number, current=current)
         self._sync_hold_blink()
         self._apply_scale(self._scale)
         self.match_scroll.verticalScrollBar().setValue(position)
+
+    def _populate_completed(
+        self,
+        state: ChipTournament,
+        completed: list[tuple[int, ChipMatch]],
+        *,
+        round_number: int,
+        current: bool,
+    ) -> None:
+        was_visible = not self.completed_pane.isHidden()
+        was_scroll_visible = not self.match_scroll.isHidden()
+        self._completed_matches = completed
+        self._render_completed_rows(state)
+        self.match_scroll.setVisible(current)
+        visible = bool(completed)
+        self._sync_completed_chrome(round_number, len(completed), current=current)
+        self.completed_pane.setVisible(visible)
+        if (
+            current
+            and visible
+            and not self._completed_collapsed
+            and (not was_visible or not was_scroll_visible)
+        ):
+            self._restore_completed_splitter()
+
+    def _render_completed_rows(self, state: ChipTournament) -> None:
+        newest_first = (
+            self._current_newest_first if self._showing_current else self._previous_newest_first
+        )
+        self.completed_table.clear()
+        base = self.palette().base().color()
+        for match in _sort_completed(self._completed_matches, newest_first=newest_first):
+            self.completed_table.addTopLevelItem(_completed_row(state, match, base))
+        self.completed_table.verticalScrollBar().setValue(0)
+
+    def _on_completed_sort_changed(self, index: int) -> None:
+        newest_first = index == 0
+        if self._showing_current:
+            self._current_newest_first = newest_first
+        else:
+            self._previous_newest_first = newest_first
+        if self.tournament is not None:
+            self._render_completed_rows(self.tournament)
+
+    def _sync_completed_chrome(self, round_number: int, count: int, *, current: bool) -> None:
+        self._completed_layout.setContentsMargins(0, _COMPLETED_TOP_MARGIN if current else 0, 0, 0)
+        self.completed_toggle.setVisible(current)
+        self.completed_heading.setVisible(not current)
+        newest_first = self._current_newest_first if current else self._previous_newest_first
+        with QSignalBlocker(self.completed_sort):
+            self.completed_sort.setCurrentIndex(0 if newest_first else 1)
+        self.completed_sort.setVisible(not (current and self._completed_collapsed))
+        if current:
+            self.completed_table.setAccessibleName("Completed matches this round")
+            self._sync_completed_toggle(count)
+            self.completed_table.setVisible(not self._completed_collapsed)
+            self.completed_pane.setMaximumHeight(
+                self._collapsed_completed_height()
+                if self._completed_collapsed
+                else _MAX_WIDGET_HEIGHT
+            )
+            return
+        self.completed_table.setAccessibleName(f"Round {round_number} completed matches")
+        self.completed_heading.setText(f"Completed in Round {round_number} ({count})")
+        self.completed_table.setVisible(True)
+        self.completed_pane.setMaximumHeight(_MAX_WIDGET_HEIGHT)
+
+    def _collapsed_completed_height(self) -> int:
+        return self.completed_toggle.sizeHint().height() + _COMPLETED_TOP_MARGIN
+
+    def _sync_completed_toggle(self, count: int) -> None:
+        arrow = "▸" if self._completed_collapsed else "▾"
+        self.completed_toggle.setText(f"{arrow}  Completed this round ({count})")
+        state_word = "collapsed" if self._completed_collapsed else "expanded"
+        self.completed_toggle.setAccessibleName(f"Completed this round, {count}, {state_word}")
+        action = "Show" if self._completed_collapsed else "Hide"
+        self.completed_toggle.setToolTip(f"{action} completed matches for this round.")
+
+    def _restore_completed_splitter(self) -> None:
+        total = self.match_splitter.height()
+        if total <= 0:
+            return
+        bottom = self._completed_panel_height or max(round(200 * self._scale), total // 3)
+        bottom = min(bottom, max(1, total - round(160 * self._scale)))
+        self.match_splitter.setSizes([max(1, total - bottom), bottom])
+
+    def _toggle_completed_pane(self) -> None:
+        if not self._completed_collapsed:
+            height = self.completed_pane.height()
+            if height > self._collapsed_completed_height() + 20:
+                self._completed_panel_height = height
+            self._completed_collapsed = True
+            self.completed_table.hide()
+            self.completed_sort.hide()
+            self.completed_pane.setMaximumHeight(self._collapsed_completed_height())
+        else:
+            self._completed_collapsed = False
+            self.completed_pane.setMaximumHeight(_MAX_WIDGET_HEIGHT)
+            self.completed_sort.show()
+            self.completed_table.show()
+            self._restore_completed_splitter()
+        self._sync_completed_toggle(self.completed_table.topLevelItemCount())
 
     def _connect_card(self, card: MatchCard, match: ChipMatch) -> None:
         if card.held_players:

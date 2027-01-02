@@ -1218,21 +1218,209 @@ def test_standardized_bracket_card_states(window: MainMenu) -> None:
 
 
 def test_standardized_chip_card_states(window: MainMenu) -> None:
+    from chip_tournament import record_result as record_chip
     from chip_tournament import start_tournament
     from chip_tournament import withdraw_player as withdraw_chip
 
     chip_state = start_tournament(["A", "B", "C", "D"], [2] * 4, 1)
-    first_match = chip_state.rounds[0].matches[0]
-    window.chip_view.show_tournament(withdraw_chip(chip_state, first_match.players[1]))
-    forfeit_card = window.chip_view.match_cards[first_match.identifier]
-    assert forfeit_card.badge_label.text() == "Forfeit" and forfeit_card.muted
-    assert forfeit_card.finalized and "border: 2px solid #" in forfeit_card.styleSheet()
-    assert forfeit_card.player_labels[0].palette().windowText().color().name() in _GREEN_HEXES
-    assert forfeit_card.player_labels[1].palette().windowText().color().name() in _RED_HEXES
-    waiting_card = window.chip_view.match_cards[chip_state.rounds[0].matches[1].identifier]
+    first_match, second_match = chip_state.rounds[0].matches
+    withdrawn = withdraw_chip(chip_state, first_match.players[1])
+    window.chip_view.show_tournament(withdrawn)
+    assert first_match.identifier not in window.chip_view.match_cards
+    row = window.chip_view.completed_table.topLevelItem(0)
+    assert row is not None and row.text(0) == first_match.identifier and row.text(2) == "Forfeit"
+    assert row.foreground(2).color().name() in _RED_HEXES
+    waiting_card = window.chip_view.match_cards[second_match.identifier]
     assert waiting_card.badge_label.text() in {"Table 1", "Waiting"}
     assert not waiting_card.muted and not waiting_card.finalized
     assert "border: 2px solid white" in waiting_card.styleSheet()
+
+    window.chip_view.show_tournament(
+        record_chip(withdrawn, second_match.identifier, second_match.players[0])
+    )
+    window.chip_view.round_selector.setCurrentIndex(1)
+    QApplication.processEvents()
+    assert window.chip_view.match_scroll.isHidden() and not window.chip_view.match_cards
+    assert not window.chip_view.completed_pane.isHidden()
+    assert window.chip_view.completed_heading.text() == "Completed in Round 1 (2)"
+    rows = {
+        item.text(0): item
+        for index in range(window.chip_view.completed_table.topLevelItemCount())
+        if (item := window.chip_view.completed_table.topLevelItem(index)) is not None
+    }
+    forfeit_row = rows[first_match.identifier]
+    assert forfeit_row.text(2) == "Forfeit"
+    assert forfeit_row.foreground(2).color().name() in _RED_HEXES
+    assert rows[second_match.identifier].text(2) == "Complete"
+
+
+def _completed_rows(view: ChipView) -> list[tuple[str, str, str, str, object]]:
+    rows: list[tuple[str, str, str, str, object]] = []
+    for index in range(view.completed_table.topLevelItemCount()):
+        item = view.completed_table.topLevelItem(index)
+        assert item is not None
+        rows.append(
+            (
+                item.text(0),
+                item.text(1),
+                item.text(2),
+                item.text(3),
+                item.data(1, Qt.ItemDataRole.UserRole),
+            )
+        )
+    return rows
+
+
+def test_chip_completed_panel_orders_newest_first_and_shows_forfeits(window: MainMenu) -> None:
+    from chip_tournament import start_tournament
+
+    names = ["Alice", "Bob", "Carol", "Dana", "Eve", "Frank", "Grace", "Hank"]
+    with (
+        patch("chip_tournament.shuffle"),
+        patch("chip_tournament.time_ns", return_value=1_000_000_000_000),
+    ):
+        state = start_tournament(names, [3] * len(names), 2)
+    view = window.chip_view
+    view.resize(1400, 900)
+    view.show_tournament(state)
+    assert view.completed_pane.isHidden()
+
+    state = withdraw_chip_player(state, 7)
+    with patch("chip_tournament.time_ns", return_value=1_075_000_000_000):
+        state = record_chip_result(state, "R1M2", 3)
+    with patch("chip_tournament.time_ns", return_value=1_150_000_000_000):
+        state = record_chip_result(state, "R1M1", 0)
+
+    view.show_tournament(state)
+    QApplication.processEvents()
+    assert not view.completed_pane.isHidden()
+    assert set(view.match_cards) == {"R1M3"}
+    assert _completed_rows(view) == [
+        ("R1M1", "Alice vs Bob", "Complete", "2:30", (["Alice", "Bob"], 0)),
+        ("R1M2", "Carol vs Dana", "Complete", "1:15", (["Carol", "Dana"], 1)),
+        ("R1M4", "Grace vs Hank", "Forfeit", "—", (["Grace", "Hank"], 0)),
+    ]
+    forfeit_row = view.completed_table.topLevelItem(2)
+    assert forfeit_row is not None and forfeit_row.foreground(2).color().name() in _RED_HEXES
+    assert view.completed_sort.currentText() == "Newest first"
+    assert "Completed this round (3)" in view.completed_toggle.text()
+
+    view.completed_sort.setCurrentIndex(1)
+    assert view.completed_sort.currentText() == "Oldest first"
+    assert [row[0] for row in _completed_rows(view)] == ["R1M2", "R1M1", "R1M4"]
+
+
+def test_chip_completed_panel_collapses_and_expands(window: MainMenu) -> None:
+    from chip_tournament import start_tournament
+
+    with patch("chip_tournament.shuffle"):
+        state = record_chip_result(start_tournament(["A", "B", "C", "D"], [2] * 4, 2), "R1M1", 0)
+    view = window.chip_view
+    view.resize(1400, 900)
+    view.show_tournament(state)
+    QApplication.processEvents()
+    assert not view.completed_table.isHidden()
+    assert view.completed_toggle.text().startswith("▾")
+
+    view.completed_toggle.click()
+    QApplication.processEvents()
+    assert view.completed_table.isHidden() and view.completed_sort.isHidden()
+    assert view.completed_toggle.text().startswith("▸")
+    assert "collapsed" in view.completed_toggle.accessibleName()
+    view._apply_scale(0.85)
+    assert view.completed_pane.maximumHeight() == view._collapsed_completed_height()
+
+    view.completed_toggle.click()
+    QApplication.processEvents()
+    assert not view.completed_table.isHidden() and not view.completed_sort.isHidden()
+    assert view.completed_toggle.text().startswith("▾")
+    assert "expanded" in view.completed_toggle.accessibleName()
+
+
+def test_chip_completed_panel_updates_on_undo_and_round_switch(
+    window: MainMenu, tmp_path: Path
+) -> None:
+    path = tmp_path / "chip_completed.json"
+    names = ["A", "B", "C", "D"]
+    window.player_entry.restore_chip_setup(names, [2] * 4, 2)
+    with (
+        patch("main_menu.QFileDialog.getSaveFileName", return_value=(str(path), "")),
+        patch("chip_tournament.shuffle"),
+    ):
+        window._show_preview("Chip Tournament", names, 2)
+    view = window.chip_view
+    assert view.completed_pane.isHidden()
+
+    window._record_chip_result("R1M1", 0)
+    assert not view.completed_pane.isHidden() and [r[0] for r in _completed_rows(view)] == ["R1M1"]
+
+    with patch("main_menu.MainMenu._confirm_action", return_value=QMessageBox.StandardButton.Yes):
+        window._undo_result()
+    assert view.completed_pane.isHidden() and "R1M1" in view.match_cards
+
+    with patch("chip_tournament.shuffle"):
+        window._record_chip_result("R1M1", 0)
+        window._record_chip_result("R1M2", 2)
+    assert view.completed_pane.isHidden()
+    window._record_chip_result("R2M1", 0)
+    assert [row[0] for row in _completed_rows(view)] == ["R2M1"]
+
+    view.completed_toggle.click()
+    assert view.completed_table.isHidden()
+    view.round_selector.setCurrentIndex(1)
+    QApplication.processEvents()
+    assert view.match_scroll.isHidden() and not view.match_cards
+    assert not view.completed_pane.isHidden() and not view.completed_table.isHidden()
+    assert view.completed_heading.text() == "Completed in Round 1 (2)" and (
+        view.completed_sort.currentText() == "Oldest first"
+    )
+    assert {row[0] for row in _completed_rows(view)} == {"R1M1", "R1M2"}
+    view.round_selector.setCurrentIndex(0)
+    QApplication.processEvents()
+    assert not view.match_scroll.isHidden() and view.completed_table.isHidden()
+    assert [row[0] for row in _completed_rows(view)] == ["R2M1"]
+
+
+def test_chip_completed_sort_defaults_and_independent_mode_selection(window: MainMenu) -> None:
+    from chip_tournament import start_tournament
+
+    names = ["A", "B", "C", "D", "E", "F"]
+    with (
+        patch("chip_tournament.shuffle"),
+        patch("chip_tournament.time_ns", return_value=1_000_000_000_000),
+    ):
+        state = start_tournament(names, [3] * len(names), 3)
+    with patch("chip_tournament.time_ns", return_value=1_060_000_000_000):
+        state = record_chip_result(state, "R1M2", 2)
+    with patch("chip_tournament.time_ns", return_value=1_120_000_000_000):
+        state = record_chip_result(state, "R1M1", 0)
+    with (
+        patch("chip_tournament.shuffle"),
+        patch("chip_tournament.time_ns", return_value=1_180_000_000_000),
+    ):
+        state = record_chip_result(state, "R1M3", 4)
+    with patch("chip_tournament.time_ns", return_value=1_240_000_000_000):
+        state = record_chip_result(state, "R2M2", state.rounds[-1].matches[1].players[0])
+    with patch("chip_tournament.time_ns", return_value=1_300_000_000_000):
+        state = record_chip_result(state, "R2M1", state.rounds[-1].matches[0].players[0])
+
+    view = window.chip_view
+    view.show_tournament(state)
+    assert view.completed_sort.currentText() == "Newest first"
+    assert [row[0] for row in _completed_rows(view)] == ["R2M1", "R2M2"]
+
+    view.round_selector.setCurrentIndex(1)
+    QApplication.processEvents()
+    assert view.completed_sort.currentText() == "Oldest first"
+    assert [row[0] for row in _completed_rows(view)] == ["R1M2", "R1M1", "R1M3"]
+
+    view.completed_sort.setCurrentIndex(0)
+    assert [row[0] for row in _completed_rows(view)] == ["R1M3", "R1M1", "R1M2"]
+
+    view.round_selector.setCurrentIndex(0)
+    QApplication.processEvents()
+    assert view.completed_sort.currentText() == "Newest first"
+    assert [row[0] for row in _completed_rows(view)] == ["R2M1", "R2M2"]
 
 
 def test_bracket_connector_turns_grey_when_left_card_is_finalized(window: MainMenu) -> None:
