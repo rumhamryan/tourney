@@ -150,6 +150,81 @@ def test_hu_prioritizes_longer_chain_over_ready_later_round() -> None:
     assert result.state.progress[-1] == MatchProgress("W3", "in_progress", table_number=1)
 
 
+def test_cp_sat_breaks_makespan_ties_in_critical_path_order() -> None:
+    expected_makespan = 12
+    result = schedule_tables(_state(18, 4, "Double Elimination"))
+    assert result.algorithm == "cp_sat"
+    assert result.solver_status == "OPTIMAL"
+    assert result.makespan_units == expected_makespan
+    assigned = sorted(result.state.progress, key=lambda item: item.table_number or 0)
+    assert [item.match_id for item in assigned] == ["W1", "W2", "W24", "W18"]
+
+
+@pytest.mark.parametrize(
+    ("count", "tables"),
+    [
+        (5, 1),
+        (5, 2),
+        (6, 1),
+        (6, 2),
+        (9, 2),
+        (10, 2),
+        (10, 4),
+        (12, 4),
+        (17, 1),
+        (17, 4),
+        (18, 1),
+        (18, 4),
+        (18, 6),
+    ],
+)
+def test_cp_sat_assigns_round_one_before_round_two_when_makespan_tied(
+    count: int, tables: int
+) -> None:
+    state = _state(count, tables, "Double Elimination")
+    result = schedule_tables(state)
+    assert result.algorithm == "cp_sat"
+    assert result.solver_status == "OPTIMAL"
+    assigned = {item.match_id for item in result.state.progress if item.status == "in_progress"}
+    matches = {match.identifier: match for match in state.draw.matches}
+    round_one_ready = {
+        match.identifier
+        for match in state.draw.matches
+        if match.section == "Winners"
+        and match.round_number == 1
+        and not any(source.empty for source in match.slots)
+    }
+    if any(matches[match_id].round_number > 1 for match_id in assigned):
+        assert round_one_ready <= assigned
+
+
+def test_cp_sat_prioritizes_longer_chain_over_ready_later_round() -> None:
+    state = _state(8, 1, "Double Elimination")
+    state = replace(
+        state,
+        draw_locked=True,
+        progress=(
+            MatchProgress("W1", "completed", winner_index=0),
+            MatchProgress("W2", "completed", winner_index=2),
+        ),
+    )
+    result = schedule_tables(state)
+    assert result.algorithm == "cp_sat"
+    assert result.solver_status == "OPTIMAL"
+    assert result.state.progress[-1] == MatchProgress("W3", "in_progress", table_number=1)
+
+
+def test_cp_sat_keeps_phase_one_optimum_when_tie_break_budget_exhausted() -> None:
+    tables = 4
+    expected_makespan = 12
+    with patch("table_scheduler.monotonic", side_effect=[0.0, 2.0]):
+        result = schedule_tables(_state(18, tables, "Double Elimination"))
+    assert result.algorithm == "cp_sat"
+    assert result.solver_status == "OPTIMAL"
+    assert result.makespan_units == expected_makespan
+    assert len(result.state.progress) == tables
+
+
 @pytest.mark.parametrize("tournament_format", ["Single Elimination", "Double Elimination"])
 def test_existing_assignments_preserved_and_lowest_free_tables_used(tournament_format: str) -> None:
     state = _state(8, 3, tournament_format)

@@ -5,7 +5,7 @@ provisional; only ready matches selected for time zero receive physical tables.
 """
 
 from dataclasses import dataclass, replace
-from time import time_ns
+from time import monotonic, time_ns
 
 from ortools.sat.python import cp_model
 
@@ -73,6 +73,16 @@ def _priority(ready: tuple[PreviewMatch, ...], tasks: tuple[_Task, ...]) -> tupl
     )
 
 
+def _make_solver(time_limit: float) -> cp_model.CpSolver:
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = time_limit
+    solver.parameters.absolute_gap_limit = 0
+    solver.parameters.relative_gap_limit = 0
+    solver.parameters.num_search_workers = 1
+    solver.parameters.random_seed = 0
+    return solver
+
+
 class _CpSchedule:
     def __init__(self, tasks: tuple[_Task, ...]) -> None:
         self.model = cp_model.CpModel()
@@ -81,6 +91,8 @@ class _CpSchedule:
         self.ends: dict[str, cp_model.IntVar] = {}
         self.intervals: list[cp_model.IntervalVar] = []
         self.demands: list[int] = []
+        self.immediate: dict[str, cp_model.IntVar] = {}
+        self._dispatch_count = 0
         for task in tasks:
             self._add_task(task)
         for task in tasks:
@@ -108,41 +120,78 @@ class _CpSchedule:
                 self.model.add(start == 0)
             elif identifier not in ready_set:
                 self.model.add(start >= 1)
-        immediate: list[cp_model.IntVar] = []
+        self.immediate = {}
         for identifier in ready:
             starts_now = self.model.new_bool_var(f"now_{identifier}")
             self.model.add(self.starts[identifier] == 0).only_enforce_if(starts_now)
             self.model.add(self.starts[identifier] != 0).only_enforce_if(starts_now.Not())
-            immediate.append(starts_now)
-        self.model.add(sum(immediate) == min(len(ready), capacity - len(active)))
+            self.immediate[identifier] = starts_now
+        self._dispatch_count = min(len(ready), capacity - len(active))
+        self.model.add(sum(self.immediate.values()) == self._dispatch_count)
 
-    def solve(self, ready: tuple[str, ...]) -> tuple[str, tuple[str, ...], int | None]:
+    def _selected(self, priority: tuple[str, ...], solver: cp_model.CpSolver) -> tuple[str, ...]:
+        return tuple(
+            identifier for identifier in priority if solver.value(self.starts[identifier]) == 0
+        )
+
+    def _break_ties(
+        self,
+        priority: tuple[str, ...],
+        makespan: cp_model.IntVar,
+        solver: cp_model.CpSolver,
+        *,
+        remaining: float,
+    ) -> tuple[str, ...]:
+        initial = self._selected(priority, solver)
+        if (
+            len(priority) <= self._dispatch_count
+            or initial == priority[: self._dispatch_count]
+            or remaining <= 0
+        ):
+            return initial
+        self.model.add(makespan == solver.value(makespan))
+        for start in self.starts.values():
+            self.model.add_hint(start, solver.value(start))
+        count = len(priority)
+        weights = tuple(1 << (count - 1 - index) for index in range(count))
+        score = sum(
+            weight * self.immediate[identifier]
+            for weight, identifier in zip(weights, priority, strict=True)
+        )
+        initial_score = sum(
+            weight
+            for weight, identifier in zip(weights, priority, strict=True)
+            if identifier in initial
+        )
+        self.model.add(score >= initial_score)
+        self.model.maximize(score)
+        tie_solver = _make_solver(remaining)
+        if tie_solver.solve(self.model) in {cp_model.OPTIMAL, cp_model.FEASIBLE}:
+            return self._selected(priority, tie_solver)
+        return initial
+
+    def solve(self, priority: tuple[str, ...]) -> tuple[str, tuple[str, ...], int | None]:
         makespan = self.model.new_int_var(0, self.horizon, "makespan")
         self.model.add_max_equality(makespan, list(self.ends.values()))
         self.model.minimize(makespan)
-        solver = cp_model.CpSolver()
-        solver.parameters.max_time_in_seconds = _SOLVER_TIME_LIMIT
-        solver.parameters.absolute_gap_limit = 0
-        solver.parameters.relative_gap_limit = 0
-        solver.parameters.num_search_workers = 1
-        solver.parameters.random_seed = 0
+        started = monotonic()
+        solver = _make_solver(_SOLVER_TIME_LIMIT)
         status = solver.solve(self.model)
         if status != cp_model.OPTIMAL:
             return solver.status_name(status), (), None
-        selected = tuple(
-            identifier for identifier in ready if solver.value(self.starts[identifier]) == 0
-        )
-        return solver.status_name(status), selected, solver.value(makespan)
+        best_makespan = solver.value(makespan)
+        remaining = _SOLVER_TIME_LIMIT - (monotonic() - started)
+        selected = self._break_ties(priority, makespan, solver, remaining=remaining)
+        return solver.status_name(status), selected, best_makespan
 
 
 def _solve_cp(
-    state: TournamentState, tasks: tuple[_Task, ...], ready: tuple[PreviewMatch, ...]
+    state: TournamentState, tasks: tuple[_Task, ...], priority: tuple[str, ...]
 ) -> tuple[str, tuple[str, ...], int | None]:
     problem = _CpSchedule(tasks)
     active = tuple(item.match_id for item in state.progress if item.status == "in_progress")
-    identifiers = tuple(match.identifier for match in ready)
-    problem.constrain_dispatch(active, identifiers, min(state.table_count, sum(problem.demands)))
-    return problem.solve(identifiers)
+    problem.constrain_dispatch(active, priority, min(state.table_count, sum(problem.demands)))
+    return problem.solve(priority)
 
 
 def _assign(state: TournamentState, selected: tuple[str, ...]) -> TournamentState:
@@ -183,7 +232,7 @@ def schedule_tables(state: TournamentState) -> SchedulingResult:
     status: str | None = None
     makespan: int | None = None
     if algorithm == "cp_sat":
-        status, optimized, makespan = _solve_cp(state, tasks, ready)
+        status, optimized, makespan = _solve_cp(state, tasks, selected)
         if status == "OPTIMAL":
             selected = optimized
         else:
