@@ -3134,3 +3134,76 @@ def test_chip_card_timer_preserves_completed_card_removal(application: QApplicat
     view.show_tournament(completed)
     assert active.identifier not in view.match_cards
     view.close()
+
+
+def test_create_tournament_dialog_proposes_unique_timestamped_names(
+    menu: MainMenu, entry: PlayerEntry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime
+
+    monkeypatch.chdir(tmp_path)
+    fixed_now = datetime(2027, 1, 1, 22, 49, 34)
+    first_path = tmp_path / "20270101_224934_single_elimination_2_players.json"
+    for name in ["Alice", "Bob"]:
+        entry.name_input.setText(name)
+        entry.add_button.click()
+
+    with patch("main_menu.datetime") as mock_datetime:
+        mock_datetime.now.return_value = fixed_now
+        with patch(
+            "main_menu.QFileDialog.getSaveFileName", return_value=(str(first_path), "")
+        ) as dialog:
+            entry.start_button.click()
+        assert dialog.call_args.args[2] == first_path.name
+
+        menu.bracket_view.back_button.click()
+        menu.single_button.click()
+        with patch("main_menu.QFileDialog.getSaveFileName", return_value=("", "")) as dialog:
+            entry.start_button.click()
+        assert dialog.call_args.args[2] == str(
+            tmp_path / "20270101_224934_single_elimination_2_players_2.json"
+        )
+
+        entry.back_button.click()
+        menu.chip_button.click()
+        entry.restore_chip_setup(["Alice", "Bob"], [4, 4], 1)
+        with patch("main_menu.QFileDialog.getSaveFileName", return_value=("", "")) as dialog:
+            entry.start_button.click()
+        assert dialog.call_args.args[2] == str(
+            tmp_path / "20270101_224934_chip_tournament_2_players.json"
+        )
+
+
+@pytest.mark.parametrize("format_", ["Single Elimination", "Chip Tournament"])
+def test_save_as_dialog_proposes_unique_timestamped_name(
+    menu: MainMenu, entry: PlayerEntry, tmp_path: Path, format_: str
+) -> None:
+    from datetime import datetime
+
+    fixed_now = datetime(2027, 1, 1, 22, 49, 34)
+    slug = format_.lower().replace(" ", "_")
+    first_path = tmp_path / f"20270101_224934_{slug}_2_players.json"
+    second_path = tmp_path / f"20270101_224934_{slug}_2_players_2.json"
+
+    entry.set_format(format_)
+    for name in ["Alice", "Bob"]:
+        entry.name_input.setText(name)
+        if format_ == "Chip Tournament":
+            entry.chip_count_input.setText("4")
+        entry.add_button.click()
+
+    with patch("main_menu.datetime") as mock_datetime:
+        mock_datetime.now.return_value = fixed_now
+        with patch("main_menu.QFileDialog.getSaveFileName", return_value=(str(first_path), "")):
+            entry.start_button.click()
+        view = menu.chip_view if format_ == "Chip Tournament" else menu.bracket_view
+        with patch(
+            "main_menu.QFileDialog.getSaveFileName", return_value=(str(second_path), "")
+        ) as dialog:
+            view.save_action.trigger()
+        assert dialog.call_args.args[2] == str(second_path)
+
+        mock_datetime.now.return_value = datetime(2027, 1, 1, 22, 50, 5)
+        with patch("main_menu.QFileDialog.getSaveFileName", return_value=("", "")) as dialog:
+            view.save_action.trigger()
+        assert dialog.call_args.args[2] == str(tmp_path / f"20270101_225005_{slug}_2_players.json")

@@ -39,9 +39,9 @@ since the first table assignment. It includes breaks and time while the app is
 closed. The timer stops when the tournament finishes, and the recap shows the
 final duration. Older saves without timing data show **Unavailable**.
 
-The suggested filename includes the date, format, and player count, such as
-`20261108_single_elimination_32_players.json`. Keep this file somewhere you
-can find again; Tourney saves results to it throughout the event.
+The suggested filename includes the date, time, format, and player count, such
+as `20261108_193000_single_elimination_32_players.json`. Keep this file
+somewhere you can find again; Tourney saves results to it throughout the event.
 
 To remove players before starting, select their names and click **Remove
 Selected**. In chip setup, click a player to edit their name or starting chips,

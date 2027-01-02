@@ -2,7 +2,7 @@
 
 import sys
 from dataclasses import replace
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal, Slot
@@ -542,9 +542,8 @@ class MainMenu(QDialog):
     def _show_preview(self, tournament_format: str, names: list[str], table_count: int) -> None:
         if self._pending_document is not None or self._saving:
             return
-        format_name = tournament_format.lower().replace(" ", "_")
-        default_name = f"{date.today():%Y%m%d}_{format_name}_{len(names)}_players.json"
-        path = self._choose_tournament_path("Create Tournament File", default_name)
+        default_path = self._default_tournament_path(tournament_format, len(names))
+        path = self._choose_tournament_path("Create Tournament File", default_path)
         if path is None:
             return
         if tournament_format == "Chip Tournament":
@@ -712,13 +711,27 @@ class MainMenu(QDialog):
         self.pages.setCurrentWidget(self.player_entry)
         self.player_entry.name_input.setFocus()
 
-    def _choose_tournament_path(
-        self, title: str, default_name: str = "tournament.json"
-    ) -> Path | None:
+    def _default_tournament_path(self, tournament_format: str, player_count: int) -> Path:
+        directory = (
+            self.tournament_path.parent
+            if self.tournament_path is not None and self.tournament_path.parent.is_dir()
+            else Path()
+        )
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        format_name = tournament_format.lower().replace(" ", "_")
+        stem = f"{timestamp}_{format_name}_{player_count}_players"
+        candidate = directory / f"{stem}.json"
+        suffix = 2
+        while candidate.exists() or candidate == self.tournament_path:
+            candidate = directory / f"{stem}_{suffix}.json"
+            suffix += 1
+        return candidate
+
+    def _choose_tournament_path(self, title: str, default_path: Path) -> Path | None:
         selected, _ = QFileDialog.getSaveFileName(
             self,
             title,
-            str(self.tournament_path or default_name),
+            str(default_path),
             "Tournament JSON (*.json)",
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
@@ -1047,7 +1060,14 @@ class MainMenu(QDialog):
     def _save_tournament(self) -> None:
         if self.document is None or self._pending_document or self._saving:
             return
-        path = self._choose_tournament_path("Save Tournament As")
+        state = self.document.state
+        tournament_format = (
+            "Chip Tournament" if isinstance(state, ChipTournament) else state.draw.tournament_format
+        )
+        default_path = self._default_tournament_path(
+            tournament_format, len(_participant_names(state))
+        )
+        path = self._choose_tournament_path("Save Tournament As", default_path)
         if path is None:
             return
         self._saving = True
