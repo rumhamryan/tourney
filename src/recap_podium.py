@@ -221,29 +221,8 @@ class RecapContent(QWidget):
         top = self.mapTo(self.window(), QPoint()).y()
         height = max(0, self.window().height() // 2 - top - 16)
         self.tables.setMaximumHeight(self.window().height() // 2)
-        if self.podium.height() != height:
+        if self.podium.minimumHeight() != height or self.podium.maximumHeight() != height:
             self.podium.setFixedHeight(height)
-
-    def paintEvent(self, event: QPaintEvent) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        clip = QPainterPath()
-        clip.addRoundedRect(rect, 10.0, 10.0)
-        painter.save()
-        painter.setClipPath(clip)
-        painter.fillRect(rect, QColor(THEME.surface))
-        cx = rect.center().x()
-        glow = QRadialGradient(QPointF(cx, rect.top()), max(1.0, rect.width() * 0.45))
-        glow.setColorAt(0.0, QColor(234, 179, 8, 42))
-        glow.setColorAt(0.65, QColor(234, 179, 8, 10))
-        glow.setColorAt(1.0, QColor(234, 179, 8, 0))
-        painter.fillRect(rect, glow)
-        painter.restore()
-        painter.setPen(QPen(QColor(THEME.border), 1.0))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect, 10.0, 10.0)
-        painter.end()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         self._fit()

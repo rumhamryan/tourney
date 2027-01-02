@@ -148,7 +148,7 @@ class MatchCard(QPushButton):
         layout.setContentsMargins(14, 10, 14, 8)
         layout.setSpacing(2)
         layout.addLayout(self._build_header(data))
-        self.message_label: ElidedLabel | None = None
+        self.message_label: QLabel | None = None
         self.vs_label: QLabel | None = None
         self.player_labels = self._build_center(data, layout)
         self._build_footer(layout)
@@ -233,8 +233,9 @@ class MatchCard(QPushButton):
 
     def _build_center(self, data: MatchCardData, layout: QVBoxLayout) -> list[ElidedLabel]:
         if data.center_message is not None:
-            message = ElidedLabel(data.center_message)
+            message = card_label(data.center_message)
             message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            message.setWordWrap(True)
             message.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
             self.message_label = message
             layout.addWidget(message, 1)
@@ -294,7 +295,7 @@ class MatchCard(QPushButton):
         if data.badge:
             parts.append(data.badge)
         if self.message_label is not None:
-            parts.append(self.message_label.full_text)
+            parts.append(self.message_label.text())
         else:
             parts.append(" versus ".join(label.full_text for label in self.player_labels))
         if data.accessible_status:
@@ -333,7 +334,13 @@ class MatchCard(QPushButton):
             self.setFixedHeight(height)
         for label in self.findChildren(QLabel):
             label_font = QFont(label.font())
-            if label in (self.vs_label, self.identifier_label, self.badge_label, self.timer_label):
+            if label in (
+                self.vs_label,
+                self.identifier_label,
+                self.badge_label,
+                self.timer_label,
+                self.message_label,
+            ):
                 label_font.setPointSizeF(14.0 * scale)
             else:
                 label_font.setPointSizeF(BODY_POINT_SIZE * scale)

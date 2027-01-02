@@ -89,6 +89,9 @@ def keycap_badge(text: str) -> QLabel:
 class DotGridWidget(QWidget):
     """Full-bleed dark canvas painted with the Felt Emerald dot-grid texture."""
 
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, 0)
+
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(THEME.bg))
@@ -167,6 +170,9 @@ class FormatCardButton(QPushButton):
         font.setBold(False)
         font.setPointSizeF(max(10.0, self.font().pointSizeF() * 0.78))
         return font
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, self.minimumHeight())
 
     def sizeHint(self) -> QSize:
         title_metrics = QFontMetrics(self.font())
@@ -274,6 +280,12 @@ class ShortcutButton(QPushButton):
     def _badge_size(self) -> tuple[int, int]:
         metrics = QFontMetrics(self._badge_font())
         return metrics.horizontalAdvance(self._shortcut_text) + 10, metrics.height() + 4
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        text_w = QFontMetrics(self.font()).horizontalAdvance(self._display_text())
+        badge_w, _ = self._badge_size()
+        return QSize(max(hint.width(), text_w + badge_w + 28), hint.height())
 
     def sizeHint(self) -> QSize:
         hint = super().sizeHint()
@@ -584,6 +596,9 @@ class FooterToolbar(QWidget):
         self.right_layout.setSpacing(10)
         bar.addLayout(self.right_layout)
         root.addLayout(bar)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
 
     def set_legend_enabled(self, enabled: bool) -> None:
         """Show or hide the optional bracket status legend regardless of window width."""

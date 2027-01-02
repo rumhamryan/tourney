@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QMoveEvent, QResizeEvent
 from PySide6.QtWidgets import QFrame, QScrollArea, QTreeWidgetItem, QVBoxLayout
 
 from bracket_preview import _display_match_id
@@ -135,6 +136,16 @@ class BracketRecapView(QScrollArea):
             previous.deleteLater()
         self.setWidget(content)
         self.verticalScrollBar().setValue(0)
+
+    def moveEvent(self, event: QMoveEvent) -> None:
+        super().moveEvent(event)
+        if isinstance(content := self.widget(), RecapContent):
+            content._fit()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if isinstance(content := self.widget(), RecapContent):
+            content._fit()
 
     @staticmethod
     def _players(state: TournamentState, recap: BracketRecap, layout: QVBoxLayout) -> None:

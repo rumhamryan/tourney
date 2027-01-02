@@ -447,6 +447,9 @@ class ChipView(QWidget):
         self.footer.right_layout.addWidget(self.back_button)
         self._layout.addWidget(self.footer)
 
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, 0)
+
     def _build_leaderboard(self) -> None:
         self.leaderboard_pane = SurfacePanel("Leaderboard", right_text="Chips")
         self.leaderboard = QTreeWidget()

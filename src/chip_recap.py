@@ -1,7 +1,7 @@
 """Scrollable post-tournament recap for chip events."""
 
 from PySide6.QtCore import QModelIndex, QPersistentModelIndex, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QResizeEvent
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QMoveEvent, QPainter, QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -193,6 +193,16 @@ class ChipRecapView(QScrollArea):
             previous.deleteLater()
         self.setWidget(content)
         self.verticalScrollBar().setValue(0)
+
+    def moveEvent(self, event: QMoveEvent) -> None:
+        super().moveEvent(event)
+        if isinstance(content := self.widget(), RecapContent):
+            content._fit()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if isinstance(content := self.widget(), RecapContent):
+            content._fit()
 
     @staticmethod
     def _table(title: str, headers: list[str], layout: QVBoxLayout) -> QTreeWidget:

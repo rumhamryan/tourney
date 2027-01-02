@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QStackedLayout,
     QTreeWidget,
     QTreeWidgetItem,
@@ -487,13 +488,30 @@ class MainMenu(QDialog):
         self.menu_page = DotGridWidget()
         self._menu_layout = QVBoxLayout(self.menu_page)
         self._menu_content = QWidget()
-        self._menu_content.setFixedWidth(540)
+        self._menu_content.setMaximumWidth(540)
+        self._menu_content.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._menu_content_layout = QVBoxLayout(self._menu_content)
+        self._menu_content_layout.setContentsMargins(0, 0, 0, 0)
+        self._center_menu_content()
+        self._populate_menu_content(title, subtitle)
+        self.setTabOrder(self.single_button, self.double_button)
+        self.setTabOrder(self.double_button, self.chip_button)
+        self.setTabOrder(self.chip_button, self.load_button)
+        self.setTabOrder(self.load_button, self.exit_button)
+        self._build_pages()
+
+    def _center_menu_content(self) -> None:
+        center_row = QHBoxLayout()
+        center_row.setContentsMargins(0, 0, 0, 0)
+        center_row.addStretch(1)
+        center_row.addWidget(self._menu_content, 100)
+        center_row.addStretch(1)
+        self._menu_layout.addStretch()
+        self._menu_layout.addLayout(center_row)
+        self._menu_layout.addStretch()
+
+    def _populate_menu_content(self, title: QLabel, subtitle: QLabel) -> None:
         layout = self._menu_content_layout
-        layout.setContentsMargins(0, 0, 0, 0)
-        self._menu_layout.addStretch()
-        self._menu_layout.addWidget(self._menu_content, 0, Qt.AlignmentFlag.AlignHCenter)
-        self._menu_layout.addStretch()
         layout.addWidget(self.logo_label, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(title)
         layout.addWidget(subtitle)
@@ -505,11 +523,6 @@ class MainMenu(QDialog):
         layout.addWidget(section_divider())
         layout.addSpacing(4)
         layout.addLayout(self._build_menu_footer())
-        self.setTabOrder(self.single_button, self.double_button)
-        self.setTabOrder(self.double_button, self.chip_button)
-        self.setTabOrder(self.chip_button, self.load_button)
-        self.setTabOrder(self.load_button, self.exit_button)
-        self._build_pages()
 
     def _build_menu_footer(self) -> QHBoxLayout:
         self._menu_footer_row = QHBoxLayout()
@@ -576,8 +589,7 @@ class MainMenu(QDialog):
         self.title_label.setFont(heading)
         self.logo_label.setPixmap(trophy_pixmap(round(60 * scale), framed=True))
         margin = round(PAGE_MARGIN * scale)
-        menu_width = min(round(820 * scale), max(480, self.width() - 2 * margin))
-        self._menu_content.setFixedWidth(menu_width)
+        self._menu_content.setMaximumWidth(round(820 * scale))
         self._menu_content_layout.setSpacing(round(LAYOUT_SPACING * scale * 0.85))
         self._menu_footer_row.setSpacing(round(12 * scale))
         self._menu_layout.setContentsMargins(margin, margin, margin, margin)

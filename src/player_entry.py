@@ -417,6 +417,9 @@ class PlayerEntry(QWidget):
         footer.addWidget(self.start_button)
         return footer
 
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
     def _apply_scale(self, scale: float) -> None:
         font = QFont(self.font())
         font.setPointSizeF(PAGE_TITLE_POINT_SIZE * scale)
