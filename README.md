@@ -17,6 +17,8 @@ The app is unsigned, so Windows may show a warning when you download or open it.
 
 ## Choose a tournament format
 
+![Tourney main menu showing single elimination, double elimination, and chip tournament format cards](docs/images/main_menu.png)
+
 | Format | How players are eliminated | What to expect |
 | --- | --- | --- |
 | **Single Elimination** | One loss eliminates a player. | Winners advance through one bracket until the final decides the champion. |
@@ -47,6 +49,8 @@ To remove players before starting, select their names and click **Remove
 Selected**. In chip setup, click a player to edit their name or starting chips,
 then click **Update Player**. Add any name still in the entry field before
 clicking Start.
+
+![Tournament setup screen with table stepper, player entry fields, and registered roster with starting chip counts](docs/images/tournament_setup.png)
 
 ### Import players from a TXT or CSV file
 
@@ -108,7 +112,9 @@ undoing the final result restores the active bracket.
 Player records sort by wins, with ties ordered by how far each player reached
 in the bracket.
 
-![Double elimination bracket with assigned tables and a dialog for selecting the match winner](docs/images/double_elimination_tournament.png)
+![Double elimination bracket with assigned tables, rounded match connectors, zoom indicator, and live timers](docs/images/double_elimination_tournament.png)
+
+![Completed tournament recap showing the winner's podium, player records, and full match history](docs/images/tournament_recap.png)
 
 ## Run a chip tournament
 
@@ -144,7 +150,9 @@ Played records and streaks exclude byes and forfeits. Match durations are measur
 from table assignment to result entry, including breaks. Older untimed matches
 display an unavailable duration.
 
-![Chip tournament showing the leaderboard, assigned tables, waiting matches, and winner selection](docs/images/chip_tournament.png)
+![Chip tournament showing the ranked leaderboard, assigned tables, on-hold and waiting matches, and completed round table](docs/images/chip_tournament.png)
+
+![In-window winner selection overlay over a blurred tournament backdrop](docs/images/winner_modal.png)
 
 ## Correct a result
 
