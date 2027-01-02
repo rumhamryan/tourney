@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from chip_tournament import MAX_CHIPS as _MAX_CHIPS
-from theme import THEME
+from theme import THEME, propagate_font
 from ui_metrics import (
     BUTTON_HEIGHT,
     INPUT_HEIGHT,
@@ -553,7 +553,7 @@ class PlayerEntry(QWidget):
         dialog.setDetailedText("\n".join(issues))
         font = QFont(self.font())
         font.setPointSizeF(font.pointSizeF() * OPERATOR_DIALOG_SCALE * 0.50)
-        dialog.setFont(font)
+        propagate_font(dialog, font)
         dialog.exec()
         dialog.deleteLater()
 

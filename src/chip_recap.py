@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
 from chip_stats import ChipRecap, build_recap, duration_ms
 from chip_tournament import ChipTournament
 from recap_podium import RecapContent, podium_places
+from theme import THEME
+from ui_widgets import SurfacePanel
 
 
 def _duration(value: float | None) -> str:
@@ -115,6 +117,9 @@ def _history_item(
     names = [name for _, name in participants]
     players = " vs ".join(names)
     item = QTreeWidgetItem([identifier, players, _duration(duration)])
+    item.setForeground(0, QColor(THEME.text_dim))
+    item.setForeground(2, QColor(THEME.text_muted))
+    item.setTextAlignment(2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
     winner = next((i for i, (index, _) in enumerate(participants) if index == winner_index), None)
     item.setData(1, Qt.ItemDataRole.UserRole, (names, winner))
     description = players if winner is None else f"{players}, winner: {names[winner]}"
@@ -190,10 +195,13 @@ class ChipRecapView(QScrollArea):
         self.verticalScrollBar().setValue(0)
 
     @staticmethod
-    def _table(headers: list[str], layout: QVBoxLayout) -> QTreeWidget:
+    def _table(title: str, headers: list[str], layout: QVBoxLayout) -> QTreeWidget:
+        panel = SurfacePanel(title)
         table = QTreeWidget()
+        table.setObjectName("surfaceTree")
         table.setHeaderLabels(headers)
         table.setRootIsDecorated(False)
+        table.setAlternatingRowColors(True)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setAccessibleName(headers[0] + " results")
         table.header().setStretchLastSection(False)
@@ -201,20 +209,21 @@ class ChipRecapView(QScrollArea):
         stretch_column = 1 if headers[0] == "Match" else 0
         table.header().setSectionResizeMode(stretch_column, QHeaderView.ResizeMode.Stretch)
         table.setMinimumHeight(60)
-        layout.addWidget(table, 1)
+        panel.body_layout.addWidget(table, 1)
+        layout.addWidget(panel, 1)
         return table
 
     @staticmethod
     def _player_table(layout: QVBoxLayout) -> QTreeWidget:
-        layout.addWidget(_text("Player records", heading=True))
         return ChipRecapView._table(
-            ["Player", "Played", "Wins", "Losses", "Win %", "Best streak"], layout
+            "Player records",
+            ["Player", "Played", "Wins", "Losses", "Win %", "Best streak"],
+            layout,
         )
 
     @staticmethod
     def _history_table(layout: QVBoxLayout) -> QTreeWidget:
-        layout.addWidget(_text("Full match history", heading=True))
-        table = ChipRecapView._table(["Match", "Players", "Duration"], layout)
+        table = ChipRecapView._table("Full match history", ["Match", "Players", "Duration"], layout)
         table.setItemDelegateForColumn(1, _PlayersDelegate(table))
         return table
 
@@ -238,6 +247,9 @@ class ChipRecapView(QScrollArea):
                 [played, wins, losses, percent, recap.streaks[index]], 1
             ):
                 item.setData(column, Qt.ItemDataRole.UserRole, value)
+                item.setTextAlignment(
+                    column, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                )
             table.addTopLevelItem(item)
         table.setSortingEnabled(True)
         table.sortItems(2, Qt.SortOrder.DescendingOrder)

@@ -538,6 +538,7 @@ class BracketView(QWidget):
     def _set_recap_visible(self, visible: bool) -> None:
         self.recap.setVisible(visible)
         self.graphics.setVisible(not visible)
+        self.footer.set_legend_enabled(not visible)
         self._refresh_zoom_badge()
         self.recap_button.setText("View &Bracket" if visible else "View &Recap")
         if visible:

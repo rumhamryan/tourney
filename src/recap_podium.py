@@ -2,8 +2,18 @@
 
 from collections import defaultdict
 
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QFont, QMoveEvent, QResizeEvent
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QMoveEvent,
+    QPainter,
+    QPainterPath,
+    QPaintEvent,
+    QPen,
+    QRadialGradient,
+    QResizeEvent,
+)
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -15,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from chip_tournament import ChipTournament
 from chip_tournament import champion_index as chip_winner
+from theme import THEME
 from tournament_state import TournamentState, champion_index, resolved_outcomes
 
 Places = tuple[tuple[str, ...], ...]
@@ -105,17 +116,24 @@ class _PodiumPlace(QWidget):
         layout.addWidget(self.name_label, 1)
         self.block = QFrame()
         self.block.setObjectName("podiumStep")
-        colors = [("#f8dc83", "#d9ad3e"), ("#e1e7ed", "#a6b2bf"), ("#e9c4a4", "#ba875e")]
-        top, bottom = colors[rank - 1]
+        styles = [
+            ("#fbe493", "#d8a632", "#fef3c7", "#45310e"),
+            ("#e6edf3", "#a7b5c4", "#ffffff", "#2b3440"),
+            ("#ecc8aa", "#b88258", "#f7dec9", "#472d18"),
+        ]
+        top, bottom, highlight, num_color = styles[rank - 1]
         self.block.setStyleSheet(
-            "QFrame#podiumStep { border-radius: 10px; "
-            "background: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+            "QFrame#podiumStep {"
+            " border-top-left-radius: 12px; border-top-right-radius: 12px;"
+            " border-bottom-left-radius: 6px; border-bottom-right-radius: 6px;"
+            f" border-top: 2px solid {highlight};"
+            " background: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
             f"stop:0 {top}, stop:1 {bottom}); }}"
         )
         block_layout = QVBoxLayout(self.block)
         block_layout.setContentsMargins(0, 0, 0, 0)
         self.number_label = _label(str(rank))
-        self.number_label.setStyleSheet("color: #453721; background: transparent;")
+        self.number_label.setStyleSheet(f"color: {num_color}; background: transparent;")
         block_layout.addWidget(self.number_label)
         layout.addWidget(self.block)
 
@@ -153,6 +171,27 @@ class _Podium(QWidget):
             layout.addWidget(step, 5, Qt.AlignmentFlag.AlignVCenter)
         layout.addStretch(1)
 
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, 10.0, 10.0)
+        painter.save()
+        painter.setClipPath(clip)
+        painter.fillRect(rect, QColor(THEME.surface))
+        cx = rect.center().x()
+        glow = QRadialGradient(QPointF(cx, rect.top()), max(1.0, rect.width() * 0.45))
+        glow.setColorAt(0.0, QColor(234, 179, 8, 42))
+        glow.setColorAt(0.65, QColor(234, 179, 8, 10))
+        glow.setColorAt(1.0, QColor(234, 179, 8, 0))
+        painter.fillRect(rect, glow)
+        painter.restore()
+        painter.setPen(QPen(QColor(THEME.border), 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect, 10.0, 10.0)
+        painter.end()
+
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         height = max(0, event.size().height() - 12)
@@ -184,6 +223,27 @@ class RecapContent(QWidget):
         self.tables.setMaximumHeight(self.window().height() // 2)
         if self.podium.height() != height:
             self.podium.setFixedHeight(height)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, 10.0, 10.0)
+        painter.save()
+        painter.setClipPath(clip)
+        painter.fillRect(rect, QColor(THEME.surface))
+        cx = rect.center().x()
+        glow = QRadialGradient(QPointF(cx, rect.top()), max(1.0, rect.width() * 0.45))
+        glow.setColorAt(0.0, QColor(234, 179, 8, 42))
+        glow.setColorAt(0.65, QColor(234, 179, 8, 10))
+        glow.setColorAt(1.0, QColor(234, 179, 8, 0))
+        painter.fillRect(rect, glow)
+        painter.restore()
+        painter.setPen(QPen(QColor(THEME.border), 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect, 10.0, 10.0)
+        painter.end()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         self._fit()

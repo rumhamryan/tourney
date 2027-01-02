@@ -272,19 +272,19 @@ class ShortcutButton(QPushButton):
 
     def _badge_font(self) -> QFont:
         font = QFont(self.font())
-        font.setPointSizeF(max(9.0, self.font().pointSizeF() * 0.72))
+        font.setPointSizeF(max(8.0, self.font().pointSizeF() * 0.60))
         return font
 
     def _badge_size(self) -> tuple[int, int]:
         metrics = QFontMetrics(self._badge_font())
-        return metrics.horizontalAdvance(self._shortcut_text) + 14, metrics.height() + 6
+        return metrics.horizontalAdvance(self._shortcut_text) + 10, metrics.height() + 4
 
     def sizeHint(self) -> QSize:
         hint = super().sizeHint()
         text_w = QFontMetrics(self.font()).horizontalAdvance(self._display_text())
         badge_w, badge_h = self._badge_size()
-        pad = max(8, (max(hint.height(), badge_h + 16) - badge_h) // 2)
-        side_reserve = badge_w + pad + 12
+        pad = max(8, (max(hint.height(), badge_h + 18) - badge_h) // 2)
+        side_reserve = badge_w + pad + 18
         return QSize(max(hint.width(), text_w + side_reserve * 2), hint.height())
 
     def paintEvent(self, event: QPaintEvent) -> None:
@@ -589,10 +589,18 @@ class FooterToolbar(QWidget):
         bar.addLayout(self.right_layout)
         root.addLayout(bar)
 
+    def set_legend_enabled(self, enabled: bool) -> None:
+        """Show or hide the optional bracket status legend regardless of window width."""
+        self._show_legend = enabled
+        if self._legend_widget is not None:
+            self._legend_widget.setVisible(enabled and self.width() >= self._LEGEND_BREAKPOINT)
+
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         if self._legend_widget is not None:
-            self._legend_widget.setVisible(event.size().width() >= self._LEGEND_BREAKPOINT)
+            self._legend_widget.setVisible(
+                self._show_legend and event.size().width() >= self._LEGEND_BREAKPOINT
+            )
 
     @staticmethod
     def _build_legend() -> QWidget:

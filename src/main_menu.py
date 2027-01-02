@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtGui import (
     QCloseEvent,
+    QColor,
     QFont,
     QKeyEvent,
     QKeySequence,
@@ -49,7 +50,7 @@ from chip_tournament import withdraw_player as withdraw_chip_player
 from chip_view import ChipView
 from player_entry import PlayerEntry
 from table_scheduler import SchedulingResult, schedule_tables
-from theme import apply_theme, propagate_font
+from theme import THEME, apply_theme, propagate_font
 from tournament_file import (
     HoldRecord,
     ResultRecord,
@@ -83,7 +84,13 @@ from ui_metrics import (
     REFERENCE_HEIGHT,
     REFERENCE_WIDTH,
 )
-from ui_widgets import DotGridWidget, FormatCardButton, ShortcutButton, section_divider
+from ui_widgets import (
+    DotGridWidget,
+    FormatCardButton,
+    ShortcutButton,
+    SurfacePanel,
+    section_divider,
+)
 
 _SCALE_CHANGE_THRESHOLD = 0.01
 _PLAYER_ROLE = Qt.ItemDataRole.UserRole
@@ -200,6 +207,18 @@ def _hold_undo_description(name: str, *, on_hold: bool, tables_changed: bool) ->
     return f"Undo resuming {name}? {name} will return to hold."
 
 
+def _status_color(status: str) -> str:
+    if status.startswith(("Playing", "Winner")):
+        return THEME.winner_green
+    if status == "On hold":
+        return THEME.hold_accent
+    if status.startswith("Withdrawn"):
+        return THEME.forfeit_red
+    if status == "Eliminated":
+        return THEME.text_dim
+    return THEME.text_muted
+
+
 class _PlayersDialog(QDialog):
     """Inspect the full roster and put players on hold, resume them, or withdraw them."""
 
@@ -208,37 +227,49 @@ class _PlayersDialog(QDialog):
         self.player_index: int | None = None
         self.action: str | None = None
         self.setWindowTitle("Players")
-        self.setMinimumSize(640, 420)
+        self.setMinimumSize(680, 440)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(14)
+        panel = SurfacePanel("Tournament Roster")
         self.roster = QTreeWidget()
+        self.roster.setObjectName("surfaceTree")
         self.roster.setHeaderLabels(["Player", "Status"])
         self.roster.setRootIsDecorated(False)
+        self.roster.setAlternatingRowColors(True)
         self.roster.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.roster.setAccessibleName("Tournament participants")
         self.roster.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.roster.header().setStretchLastSection(True)
         self._populate(state)
-        layout.addWidget(self.roster)
+        panel.body_layout.addWidget(self.roster, 1)
+        layout.addWidget(panel, 1)
         layout.addLayout(self._build_buttons())
         self.roster.itemSelectionChanged.connect(self._selection_changed)
         self._selection_changed()
         font = QFont(self.font())
         font.setPointSizeF(BODY_POINT_SIZE * OPERATOR_DIALOG_SCALE * 0.75)
-        self.setFont(font)
+        propagate_font(self, font)
 
     def _build_buttons(self) -> QHBoxLayout:
         buttons = QHBoxLayout()
+        buttons.setSpacing(10)
         close = QPushButton("Close")
-        close.clicked.connect(self.reject)
+        close.setObjectName("ghostButton")
         self.hold_button = QPushButton("Put on Hold")
-        self.hold_button.clicked.connect(self._toggle_hold)
         self.withdraw_button = QPushButton("Withdraw…")
+        self.withdraw_button.setObjectName("dangerGhostButton")
+        close.clicked.connect(self.reject)
+        self.hold_button.clicked.connect(self._toggle_hold)
         self.withdraw_button.clicked.connect(self._choose_withdraw)
+        buttons.addWidget(close)
         buttons.addStretch()
+        for button in (self.hold_button, self.withdraw_button):
+            buttons.addWidget(button)
         for button in (close, self.hold_button, self.withdraw_button):
             button.setMinimumHeight(round(BUTTON_HEIGHT * OPERATOR_DIALOG_SCALE * 0.75))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setAutoDefault(False)
-            buttons.addWidget(button)
         return buttons
 
     def _populate(self, state: TournamentSnapshot) -> None:
@@ -248,7 +279,11 @@ class _PlayersDialog(QDialog):
         )
         for index, name in enumerate(names):
             label = f"{name} · Player {index + 1}" if names.count(name) > 1 else name
-            item = QTreeWidgetItem([label, _participant_status(state, index)])
+            status = _participant_status(state, index)
+            item = QTreeWidgetItem([label, status])
+            item.setForeground(1, QColor(_status_color(status)))
+            if index not in eligible:
+                item.setForeground(0, QColor(THEME.text_dim))
             item.setData(0, _PLAYER_ROLE, index)
             item.setData(1, _PLAYER_ROLE, index in eligible)
             item.setData(0, _HOLD_ROLE, _participant_on_hold(state, index))

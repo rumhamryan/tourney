@@ -159,6 +159,9 @@ class BracketRecapView(QScrollArea):
                 [played, wins, losses, percent, recap.streaks[index]], 1
             ):
                 item.setData(column, Qt.ItemDataRole.UserRole, value)
+                item.setTextAlignment(
+                    column, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                )
             table.addTopLevelItem(item)
         table.setSortingEnabled(True)
         table.sortItems(_WINS_COLUMN, Qt.SortOrder.DescendingOrder)
