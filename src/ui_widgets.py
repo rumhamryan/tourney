@@ -176,13 +176,17 @@ class FormatCardButton(QPushButton):
 
     def sizeHint(self) -> QSize:
         title_metrics = QFontMetrics(self.font())
-        meta_w = (
-            QFontMetrics(self._meta_font()).horizontalAdvance(self._meta) + 22 if self._meta else 0
-        )
         icon_px = round(44 * self._scale)
-        width = 18 + icon_px + 16 + title_metrics.horizontalAdvance(self._display_title()) + meta_w
+        pad_x = round(18 * self._scale)
+        width = (
+            pad_x
+            + icon_px
+            + round(16 * self._scale)
+            + title_metrics.horizontalAdvance(self._display_title())
+            + round(44 * self._scale)
+        )
         height = max(round(92 * self._scale), title_metrics.height() * 2 + 28)
-        return QSize(width + 48, height)
+        return QSize(width, height)
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QStylePainter(self)

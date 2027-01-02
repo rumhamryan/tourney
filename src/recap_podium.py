@@ -201,6 +201,8 @@ class _Podium(QWidget):
         group_height = min(height, max(step._content_height() for step in self.steps))
         for step in self.steps:
             step.setFixedHeight(group_height)
+        if (layout := self.layout()) is not None:
+            layout.activate()
 
 
 class RecapContent(QWidget):
@@ -223,6 +225,8 @@ class RecapContent(QWidget):
         self.tables.setMaximumHeight(self.window().height() // 2)
         if self.podium.minimumHeight() != height or self.podium.maximumHeight() != height:
             self.podium.setFixedHeight(height)
+            if (layout := self.layout()) is not None:
+                layout.activate()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         self._fit()

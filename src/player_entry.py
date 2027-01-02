@@ -14,11 +14,13 @@ from PySide6.QtGui import (
     QKeySequence,
     QPainter,
     QPen,
+    QResizeEvent,
     QShortcut,
     QShowEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
+    QBoxLayout,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -407,15 +409,40 @@ class PlayerEntry(QWidget):
         row.addLayout(add_col)
         return row
 
-    def _build_footer_row(self) -> QHBoxLayout:
-        footer = QHBoxLayout()
-        footer.setContentsMargins(0, 0, 0, 0)
-        footer.setSpacing(12)
-        footer.addWidget(self.back_button)
-        footer.addWidget(self.remove_button)
-        footer.addStretch(1)
-        footer.addWidget(self.start_button)
-        return footer
+    def _build_footer_row(self) -> QBoxLayout:
+        self._footer_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._footer_layout.setContentsMargins(0, 0, 0, 0)
+        self._footer_layout.setSpacing(12)
+        left_actions = QHBoxLayout()
+        left_actions.setContentsMargins(0, 0, 0, 0)
+        left_actions.setSpacing(12)
+        left_actions.addWidget(self.back_button)
+        left_actions.addWidget(self.remove_button)
+        left_actions.addStretch(1)
+        self._footer_layout.addLayout(left_actions, 1)
+        self._footer_layout.addWidget(self.start_button)
+        return self._footer_layout
+
+    def _sync_footer_direction(self, available_width: int) -> None:
+        needed = (
+            self.back_button.sizeHint().width()
+            + self.remove_button.sizeHint().width()
+            + max(self.start_button.sizeHint().width(), self.start_button.minimumWidth())
+            + 24
+        )
+        direction = (
+            QBoxLayout.Direction.TopToBottom
+            if available_width > 0 and needed > available_width
+            else QBoxLayout.Direction.LeftToRight
+        )
+        if self._footer_layout.direction() != direction:
+            self._footer_layout.setDirection(direction)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        margins = self._page_layout.contentsMargins()
+        available = event.size().width() - margins.left() - margins.right()
+        self._sync_footer_direction(available)
 
     def minimumSizeHint(self) -> QSize:
         return QSize(0, super().minimumSizeHint().height())
@@ -447,6 +474,7 @@ class PlayerEntry(QWidget):
         self.start_button.setMinimumWidth(round(200 * scale))
         self._row_height = round(PLAYER_ROW_HEIGHT * scale)
         self._size_player_rows()
+        self._sync_footer_direction(self.width() - 2 * margin)
 
     def _size_player_rows(self) -> None:
         for row in range(self.player_list.count()):
