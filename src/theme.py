@@ -79,7 +79,7 @@ THEME = ThemePalette(
     text_dim="#64748b",
     accent="#22c55e",
     accent_strong="#16a34a",
-    accent_hover="#15803d",
+    accent_hover="#1db954",
     accent_border="rgba(34, 197, 94, 0.55)",
     accent_soft="rgba(34, 197, 94, 0.12)",
     winner_green="#4ade80",
@@ -381,7 +381,37 @@ QLineEdit, QSpinBox, QComboBox {{
     selection-color: #ffffff;
 }}
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus {{
-    border: 2px solid {t.accent};
+    border: 1px solid {t.text_muted};
+}}
+QFrame#stepperBox {{
+    background-color: {t.bg};
+    border: 1px solid {t.border_strong};
+    border-radius: 8px;
+}}
+QSpinBox#stepperSpin, QSpinBox#stepperSpin:focus {{
+    background-color: transparent;
+    border: none;
+    border-radius: 0px;
+    padding: 0px 4px;
+    font-weight: 600;
+}}
+QToolButton#stepperBtn {{
+    background-color: transparent;
+    color: {t.text_muted};
+    border: none;
+    padding: 0px 12px;
+    font-weight: 600;
+}}
+QToolButton#stepperBtn:hover {{
+    background-color: {t.button_bg};
+    color: {t.text};
+}}
+QToolButton#stepperBtn:pressed {{
+    background-color: {t.button_pressed};
+}}
+QToolButton#stepperBtn:disabled {{
+    color: {t.text_dim};
+    background-color: transparent;
 }}
 QComboBox::drop-down {{
     border: none;
@@ -401,6 +431,11 @@ QListWidget, QTreeWidget {{
     border: 1px solid {t.border};
     border-radius: 10px;
     outline: none;
+}}
+QListWidget#rosterList, QTreeWidget#surfaceTree {{
+    background-color: transparent;
+    border: none;
+    border-radius: 0px;
 }}
 QListWidget::item {{
     padding: 6px 10px;

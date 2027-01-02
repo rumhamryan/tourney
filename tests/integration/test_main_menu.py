@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QKeySequence,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QRadioButton,
+    QWidget,
 )
 
 from bracket_preview import build_preview
@@ -1255,7 +1256,9 @@ def test_import_button_keyboard_activation(entry: PlayerEntry, tmp_path: Path, k
 def test_chip_setup_requires_explicit_counts(chip_entry: PlayerEntry) -> None:
     assert chip_entry.chip_count_input.isVisible()
     assert chip_entry.chip_count_input.text() == ""
-    assert chip_entry.chip_count_input.y() > chip_entry.name_input.y()
+    name_x = chip_entry.name_input.mapTo(chip_entry, QPoint(0, 0)).x()
+    chip_x = chip_entry.chip_count_input.mapTo(chip_entry, QPoint(0, 0)).x()
+    assert chip_x > name_x
     assert chip_entry.name_input.hasFocus()
     assert chip_entry.add_button.text() == "&Add Player"
     assert not chip_entry.start_button.isEnabled()
@@ -1405,6 +1408,10 @@ def test_chip_setup_controls_fit_and_fields_are_stacked(
     menu.resize(width, height)
     application.processEvents()
     assert menu.width() == width and menu.height() == height
+
+    def _mapped_rect(widget: QWidget) -> QRect:
+        return QRect(widget.mapTo(chip_entry, QPoint(0, 0)), widget.size())
+
     for widget in [
         chip_entry.name_input,
         chip_entry.chip_count_input,
@@ -1416,9 +1423,19 @@ def test_chip_setup_controls_fit_and_fields_are_stacked(
         chip_entry.start_button,
     ]:
         assert widget.isVisible()
-        assert chip_entry.rect().contains(widget.geometry())
-    assert chip_entry.name_input.geometry().bottom() < chip_entry.chip_count_input.geometry().top()
-    assert chip_entry.chip_count_input.geometry().bottom() < chip_entry.player_list.geometry().top()
+        assert chip_entry.rect().contains(_mapped_rect(widget))
+    assert (
+        _mapped_rect(chip_entry.name_input).right()
+        < _mapped_rect(chip_entry.chip_count_input).left()
+    )
+    assert (
+        _mapped_rect(chip_entry.chip_count_input).right()
+        < _mapped_rect(chip_entry.add_button).left()
+    )
+    assert (
+        _mapped_rect(chip_entry.chip_count_input).bottom()
+        < _mapped_rect(chip_entry.player_list).top()
+    )
 
 
 def test_add_button_adds_trimmed_name(entry: PlayerEntry) -> None:
@@ -1677,6 +1694,9 @@ def test_player_entry_controls_fit_when_resized(
     menu.resize(width, height)
     application.processEvents()
 
+    def _mapped_rect(widget: QWidget) -> QRect:
+        return QRect(widget.mapTo(entry, QPoint(0, 0)), widget.size())
+
     for widget in [
         entry.name_input,
         entry.table_count_input,
@@ -1689,20 +1709,29 @@ def test_player_entry_controls_fit_when_resized(
         entry.feedback_label,
     ]:
         assert widget.isVisible()
-        assert entry.rect().contains(widget.geometry())
+        assert entry.rect().contains(_mapped_rect(widget))
     assert entry.add_button.width() >= entry.add_button.sizeHint().width()
     assert entry.remove_button.width() >= entry.remove_button.sizeHint().width()
     assert entry.back_button.width() >= entry.back_button.sizeHint().width()
     assert entry.start_button.width() >= entry.start_button.sizeHint().width()
-    assert entry.player_list.geometry().bottom() < entry.feedback_label.geometry().top()
-    assert entry.feedback_label.geometry().bottom() < entry.back_button.geometry().top()
-    assert entry.back_button.geometry().bottom() < entry.start_button.geometry().top()
+    assert _mapped_rect(entry.player_list).bottom() < _mapped_rect(entry.feedback_label).top()
+    assert _mapped_rect(entry.feedback_label).bottom() < _mapped_rect(entry.back_button).top()
+    assert _mapped_rect(entry.remove_button).right() < _mapped_rect(entry.start_button).left()
 
 
 def test_window_closes_from_player_entry(menu: MainMenu, entry: PlayerEntry) -> None:
     assert menu.close()
     assert not menu.isVisible()
     assert not entry.isVisible()
+
+
+def test_escape_does_not_close_main_window(menu: MainMenu) -> None:
+    QTest.keyClick(menu, Qt.Key.Key_Escape)
+    assert menu.isVisible()
+    menu.single_button.click()
+    QTest.keyClick(menu.player_entry, Qt.Key.Key_Escape)
+    assert menu.isVisible()
+    assert menu.player_entry.isVisible()
 
 
 def test_table_count_defaults_to_one(entry: PlayerEntry) -> None:

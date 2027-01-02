@@ -5,18 +5,22 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QRectF, QSize, Qt, Signal, Slot
 from PySide6.QtGui import (
+    QColor,
     QFont,
+    QFontMetrics,
     QIntValidator,
     QKeySequence,
     QPainter,
-    QPalette,
+    QPen,
     QShortcut,
     QShowEvent,
 )
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QFileDialog,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -30,11 +34,13 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from chip_tournament import MAX_CHIPS as _MAX_CHIPS
+from theme import THEME
 from ui_metrics import (
     BUTTON_HEIGHT,
     INPUT_HEIGHT,
@@ -44,6 +50,7 @@ from ui_metrics import (
     PAGE_TITLE_POINT_SIZE,
     PLAYER_ROW_HEIGHT,
 )
+from ui_widgets import PillBadge, SurfacePanel, section_divider
 
 _MAX_PLAYERS = 64
 _MIN_PLAYERS = 2
@@ -137,8 +144,12 @@ class _ImportResultsDialog(QMessageBox):
         self.setMinimumWidth(width)
 
 
+_GOLD_PILL_BG = QColor(234, 179, 8, 36)
+_GOLD_PILL_BORDER = QColor(234, 179, 8, 84)
+
+
 class _ChipCountDelegate(QStyledItemDelegate):
-    """Keep player names and chip counts in aligned columns in the shared roster."""
+    """Paint numbered roster rows with gold chip-count pills in chip mode."""
 
     enabled = False
 
@@ -148,38 +159,88 @@ class _ChipCountDelegate(QStyledItemDelegate):
         option: QStyleOptionViewItem,
         index: QModelIndex | QPersistentModelIndex,
     ) -> None:
-        if not self.enabled or option.widget is None:
+        if option.widget is None:
             super().paint(painter, option, index)
             return
         item = QStyleOptionViewItem(option)
         self.initStyleOption(item, index)
         name = item.text
-        chips = index.data(Qt.ItemDataRole.UserRole)
-        count = "Chips not set" if chips is None else f"{chips} chip" + ("s" if chips != 1 else "")
         item.text = ""
         option.widget.style().drawControl(
             QStyle.ControlElement.CE_ItemViewItem, item, painter, item.widget
         )
-        rectangle = item.rect.adjusted(12, 0, -12, 0)
-        count_width = item.fontMetrics.horizontalAdvance(count)
-        name_rectangle = rectangle.adjusted(0, 0, -count_width - 24, 0)
-        color = (
-            QPalette.ColorRole.HighlightedText
-            if item.state & QStyle.StateFlag.State_Selected
-            else QPalette.ColorRole.Text
-        )
         painter.save()
-        painter.setFont(item.font)
-        painter.setPen(item.palette.color(color))
-        painter.drawText(
-            name_rectangle,
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            item.fontMetrics.elidedText(name, Qt.TextElideMode.ElideRight, name_rectangle.width()),
-        )
-        painter.drawText(
-            rectangle, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, count
-        )
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self._draw_row(painter, item, index, name)
         painter.restore()
+
+    def _draw_row(
+        self,
+        painter: QPainter,
+        item: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+        name: str,
+    ) -> None:
+        rect = item.rect.adjusted(14, 0, -14, 0)
+        idx_font = QFont(item.font)
+        idx_font.setPointSizeF(max(9.0, item.font.pointSizeF() * 0.78))
+        idx_width = max(24, QFontMetrics(idx_font).horizontalAdvance("64") + 6)
+        painter.setFont(idx_font)
+        painter.setPen(QColor(THEME.text_dim))
+        painter.drawText(
+            rect.adjusted(0, 0, -(rect.width() - idx_width), 0),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            str(index.row() + 1),
+        )
+
+        right_reserve = self._draw_chip_pill(painter, item, index, rect) if self.enabled else 0
+        name_rect = rect.adjusted(idx_width + 14, 0, -right_reserve, 0)
+        painter.setFont(item.font)
+        painter.setPen(QColor(THEME.text))
+        painter.drawText(
+            name_rect,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            item.fontMetrics.elidedText(name, Qt.TextElideMode.ElideRight, name_rect.width()),
+        )
+        if index.row() > 0:
+            painter.setPen(QPen(QColor(THEME.border), 1.0))
+            top = item.rect.top()
+            painter.drawLine(item.rect.left() + 12, top, item.rect.right() - 12, top)
+
+    @staticmethod
+    def _draw_chip_pill(
+        painter: QPainter,
+        item: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+        rect: QRectF | object,
+    ) -> int:
+        chips = index.data(Qt.ItemDataRole.UserRole)
+        label = "Chips not set" if chips is None else f"{chips} chip" + ("s" if chips != 1 else "")
+        pill_font = QFont(item.font)
+        pill_font.setBold(True)
+        pill_font.setPointSizeF(max(9.0, item.font.pointSizeF() * 0.78))
+        metrics = QFontMetrics(pill_font)
+        pill_w = metrics.horizontalAdvance(label) + 20
+        pill_h = metrics.height() + 8
+        pill_rect = QRectF(
+            float(item.rect.right() - 14 - pill_w),
+            float(item.rect.center().y() - pill_h / 2),
+            float(pill_w),
+            float(pill_h),
+        )
+        if chips is None:
+            painter.setBrush(QColor(THEME.button_bg))
+            painter.setPen(QPen(QColor(THEME.border), 1.0))
+            text_color = THEME.text_muted
+        else:
+            painter.setBrush(_GOLD_PILL_BG)
+            painter.setPen(QPen(_GOLD_PILL_BORDER, 1.0))
+            text_color = THEME.gold
+        painter.drawRoundedRect(pill_rect, pill_h / 2, pill_h / 2)
+        painter.setFont(pill_font)
+        painter.setPen(QColor(text_color))
+        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, label)
+        return pill_w + 16
 
 
 class PlayerEntry(QWidget):
@@ -192,38 +253,88 @@ class PlayerEntry(QWidget):
         super().__init__()
         self._row_height = round(PLAYER_ROW_HEIGHT * 0.75)
         self._editing_item: QListWidgetItem | None = None
-        self.format_label = QLabel()
+        self.format_label = PillBadge("", "accent")
         self.table_count_input = QSpinBox()
+        self.table_count_input.setObjectName("stepperSpin")
         self.table_count_input.setRange(1, _MAX_TABLES)
         self.table_count_input.setKeyboardTracking(False)
+        self.table_count_input.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.table_count_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._table_stepper = self._build_table_stepper()
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("Enter a player's name")
         self.player_list = QListWidget()
+        self.player_list.setObjectName("rosterList")
         self.player_list.setAccessibleName("Players")
         self.player_list.setMinimumHeight(100)
+        self._build_buttons()
+        self.count_label = PillBadge("", "neutral")
+        self.feedback_label = QLabel()
+        self.feedback_label.setObjectName("subtitleLabel")
+        self.feedback_label.setWordWrap(True)
+        self.feedback_label.setMinimumHeight(28)
+        self._build_chip_controls()
+        self._build_layout()
+        self._connect_controls()
+        self._update_controls()
+
+    def _build_table_stepper(self) -> QFrame:
+        box = QFrame()
+        box.setObjectName("stepperBox")
+        layout = QHBoxLayout(box)
+        layout.setContentsMargins(2, 0, 2, 0)
+        layout.setSpacing(0)
+        self._table_minus = QToolButton()
+        self._table_minus.setObjectName("stepperBtn")
+        self._table_minus.setText("−")
+        self._table_minus.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._table_minus.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._table_minus.clicked.connect(self.table_count_input.stepDown)
+        self._table_plus = QToolButton()
+        self._table_plus.setObjectName("stepperBtn")
+        self._table_plus.setText("+")
+        self._table_plus.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._table_plus.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._table_plus.clicked.connect(self.table_count_input.stepUp)
+        layout.addWidget(self._table_minus)
+        layout.addWidget(self.table_count_input, 1)
+        layout.addWidget(self._table_plus)
+        self.table_count_input.valueChanged.connect(self._sync_table_stepper)
+        self._sync_table_stepper(self.table_count_input.value())
+        return box
+
+    def _sync_table_stepper(self, value: int) -> None:
+        self._table_minus.setEnabled(value > self.table_count_input.minimum())
+        self._table_plus.setEnabled(value < self.table_count_input.maximum())
+
+    def _build_buttons(self) -> None:
         self.add_button = QPushButton("&Add")
         self.import_button = QPushButton("&Import Players…")
         self.import_button.setToolTip(
             "Replace the roster from a TXT or CSV file with one player name per line."
         )
         self.remove_button = QPushButton("&Remove Selected")
+        self.remove_button.setObjectName("dangerGhostButton")
         self.back_button = QPushButton("&Back to Menu")
+        self.back_button.setObjectName("ghostButton")
         self.start_button = QPushButton("&Start")
-        self.count_label = QLabel()
-        self.feedback_label = QLabel()
-        self.feedback_label.setWordWrap(True)
-        self.feedback_label.setMinimumHeight(32)
-        self._build_chip_controls()
-        self._build_layout()
-        self._connect_controls()
-        self._update_controls()
+        self.start_button.setObjectName("primaryButton")
+        for button in (
+            self.add_button,
+            self.import_button,
+            self.remove_button,
+            self.back_button,
+            self.start_button,
+        ):
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def _build_chip_controls(self) -> None:
         self.chip_count_input = QLineEdit()
-        self.chip_count_input.setPlaceholderText(f"Enter starting chips (1–{_MAX_CHIPS})")
+        self.chip_count_input.setPlaceholderText(f"1–{_MAX_CHIPS}")
         self.chip_count_input.setValidator(QIntValidator(1, _MAX_CHIPS, self.chip_count_input))
         self.chip_count_input.setInputMethodHints(Qt.InputMethodHint.ImhDigitsOnly)
         self.chip_label = QLabel("Chip &count:")
+        self.chip_label.setObjectName("sectionHeading")
         self.chip_label.setBuddy(self.chip_count_input)
         self.chip_count_input.hide()
         self.chip_label.hide()
@@ -233,7 +344,7 @@ class PlayerEntry(QWidget):
     def _build_layout(self) -> None:
         self._page_layout = QHBoxLayout(self)
         self._content = QWidget()
-        self._content.setMaximumWidth(1280)
+        self._content.setMaximumWidth(1080)
         self._page_layout.addStretch()
         self._page_layout.addWidget(self._content, 1)
         self._page_layout.addStretch()
@@ -241,39 +352,70 @@ class PlayerEntry(QWidget):
         self._content_layout.setContentsMargins(0, 0, 0, 0)
         layout = self._content_layout
         self.title_label = QLabel("Tournament Setup")
-        format_row = QHBoxLayout()
-        format_row.addWidget(self.format_label)
-        format_row.addStretch()
-        format_row.addWidget(self.count_label)
-        actions = QHBoxLayout()
-        actions.addWidget(self.remove_button)
-        actions.addWidget(self.back_button)
-        layout.addWidget(self.title_label)
-        layout.addLayout(format_row)
-        layout.addLayout(self._table_row())
-        self._build_player_inputs()
-        layout.addWidget(self.player_list, 1)
+        header_row = QHBoxLayout()
+        header_row.setSpacing(12)
+        header_row.addWidget(self.title_label)
+        header_row.addWidget(self.format_label)
+        header_row.addStretch()
+        header_row.addWidget(self.count_label)
+        layout.addLayout(header_row)
+        layout.addWidget(self._build_entry_card())
+        self._roster_card = SurfacePanel("Registered Roster")
+        self._roster_card.body_layout.addWidget(self.player_list, 1)
+        layout.addWidget(self._roster_card, 1)
         layout.addWidget(self.feedback_label)
-        layout.addLayout(actions)
-        layout.addWidget(self.start_button)
+        layout.addLayout(self._build_footer_row())
 
-    def _build_player_inputs(self) -> None:
-        layout = self._content_layout
-        name_label = QLabel("Player &name:")
-        name_label.setBuddy(self.name_input)
-        layout.addWidget(name_label)
-        self._name_layout = self._name_row()
-        layout.addLayout(self._name_layout)
-        layout.addWidget(self.chip_label)
-        self._chip_row = QHBoxLayout()
-        self._chip_row.addWidget(self.chip_count_input)
-        layout.addLayout(self._chip_row)
+    def _build_entry_card(self) -> SurfacePanel:
+        self._entry_card = SurfacePanel()
+        body = self._entry_card.body_layout
+        body.setContentsMargins(18, 16, 18, 16)
+        body.setSpacing(14)
+        body.addLayout(self._table_row())
+        body.addWidget(section_divider())
+        body.addLayout(self._build_player_inputs())
+        return self._entry_card
 
-    def _name_row(self) -> QHBoxLayout:
+    def _build_player_inputs(self) -> QHBoxLayout:
         row = QHBoxLayout()
-        row.addWidget(self.name_input)
-        row.addWidget(self.add_button)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+
+        name_col = QVBoxLayout()
+        name_col.setContentsMargins(0, 0, 0, 0)
+        name_col.setSpacing(6)
+        name_label = QLabel("Player &name:")
+        name_label.setObjectName("sectionHeading")
+        name_label.setBuddy(self.name_input)
+        name_col.addWidget(name_label)
+        name_col.addWidget(self.name_input)
+        row.addLayout(name_col, 5)
+
+        self._chip_column = QWidget()
+        chip_col = QVBoxLayout(self._chip_column)
+        chip_col.setContentsMargins(0, 0, 0, 0)
+        chip_col.setSpacing(6)
+        chip_col.addWidget(self.chip_label)
+        chip_col.addWidget(self.chip_count_input)
+        self._chip_column.hide()
+        row.addWidget(self._chip_column, 2)
+
+        add_col = QVBoxLayout()
+        add_col.setContentsMargins(0, 0, 0, 0)
+        add_col.addStretch()
+        add_col.addWidget(self.add_button)
+        row.addLayout(add_col)
         return row
+
+    def _build_footer_row(self) -> QHBoxLayout:
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(12)
+        footer.addWidget(self.back_button)
+        footer.addWidget(self.remove_button)
+        footer.addStretch(1)
+        footer.addWidget(self.start_button)
+        return footer
 
     def _apply_scale(self, scale: float) -> None:
         font = QFont(self.font())
@@ -283,22 +425,23 @@ class PlayerEntry(QWidget):
         margin = round(PAGE_MARGIN * scale)
         self._page_layout.setContentsMargins(margin, margin, margin, margin)
         self._content_layout.setSpacing(round(LAYOUT_SPACING * scale))
-        self._content.setMaximumWidth(round(1280 * scale))
-        self.name_input.setMinimumHeight(round(INPUT_HEIGHT * scale))
-        self.chip_count_input.setMinimumHeight(round(INPUT_HEIGHT * scale))
-        self.table_count_input.setMinimumHeight(round(INPUT_HEIGHT * scale))
-        self.table_count_input.setMinimumWidth(round(160 * scale))
-        self.add_button.setMinimumWidth(round(144 * scale))
-        self.import_button.setMinimumWidth(round(self.import_button.sizeHint().width() * 1.25))
-        self.feedback_label.setMinimumHeight(round(32 * scale))
-        for button in [
-            self.add_button,
-            self.import_button,
-            self.remove_button,
-            self.back_button,
-            self.start_button,
-        ]:
-            button.setMinimumHeight(round(BUTTON_HEIGHT * scale))
+        self._content.setMaximumWidth(round(1080 * scale))
+        input_h = round(INPUT_HEIGHT * scale)
+        self.name_input.setMinimumHeight(input_h)
+        self.chip_count_input.setMinimumHeight(input_h)
+        self.table_count_input.setMinimumHeight(input_h)
+        self.table_count_input.setMinimumWidth(round(56 * scale))
+        self._table_minus.setFixedHeight(input_h)
+        self._table_plus.setFixedHeight(input_h)
+        self._table_stepper.setMinimumWidth(round(148 * scale))
+        self.add_button.setMinimumHeight(input_h)
+        self.add_button.setMinimumWidth(round(156 * scale))
+        self.import_button.setMinimumHeight(input_h)
+        self.feedback_label.setMinimumHeight(round(28 * scale))
+        btn_h = round(BUTTON_HEIGHT * scale)
+        for button in (self.remove_button, self.back_button, self.start_button):
+            button.setMinimumHeight(btn_h)
+        self.start_button.setMinimumWidth(round(200 * scale))
         self._row_height = round(PLAYER_ROW_HEIGHT * scale)
         self._size_player_rows()
 
@@ -310,11 +453,14 @@ class PlayerEntry(QWidget):
 
     def _table_row(self) -> QHBoxLayout:
         label = QLabel("Number of &tables:")
+        label.setObjectName("sectionHeading")
         label.setWordWrap(True)
         label.setBuddy(self.table_count_input)
         row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
         row.addWidget(label)
-        row.addWidget(self.table_count_input)
+        row.addWidget(self._table_stepper)
         row.addStretch()
         row.addWidget(self.import_button)
         return row
@@ -416,17 +562,11 @@ class PlayerEntry(QWidget):
         self.format_label.setText(tournament_format)
         self._editing_item = None
         chip_mode = tournament_format == "Chip Tournament"
+        self._chip_column.setVisible(chip_mode)
         self.chip_label.setVisible(chip_mode)
         self.chip_count_input.setVisible(chip_mode)
         self._chip_delegate.enabled = chip_mode
         self.player_list.viewport().update()
-        source, destination = (
-            (self._name_layout, self._chip_row)
-            if chip_mode
-            else (self._chip_row, self._name_layout)
-        )
-        source.removeWidget(self.add_button)
-        destination.addWidget(self.add_button)
         self.add_button.setText("&Add Player" if chip_mode else "&Add")
         self.import_button.setToolTip(
             "Replace the roster from a TXT or CSV file: name or name,chips. "

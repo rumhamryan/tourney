@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtGui import (
     QCloseEvent,
     QFont,
+    QKeyEvent,
     QKeySequence,
     QResizeEvent,
     QShortcut,
@@ -757,9 +758,15 @@ class MainMenu(QDialog):
             self.done(QDialog.DialogCode.Rejected)
             event.accept()
 
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """Ignore Escape on the main window so an accidental keypress never exits the app."""
+        if event.key() == Qt.Key.Key_Escape:
+            event.ignore()
+            return
+        super().keyPressEvent(event)
+
     def reject(self) -> None:
-        """Route Escape through the same worker cleanup as closing the window."""
-        self.close()
+        """Ignore dialog rejection from Escape; closing uses close() / closeEvent()."""
 
     @Slot()
     def _show_setup(self) -> None:
