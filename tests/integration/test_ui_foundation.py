@@ -3,10 +3,12 @@
 from collections.abc import Iterator
 
 import pytest
-from PySide6.QtCore import QRect
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QImage, QPainter
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
+from modal_overlay import ConfirmOverlay, ConfirmSpec, WinnerOverlay, active_modal
 from theme import THEME, apply_theme
 from ui_icons import app_window_icon, format_icon_pixmap, trophy_pixmap
 from ui_widgets import (
@@ -15,7 +17,6 @@ from ui_widgets import (
     StatChip,
     SurfacePanel,
     TournamentHeader,
-    WinnerDialog,
     keycap_badge,
     paint_dot_grid,
 )
@@ -79,10 +80,10 @@ def test_shared_chrome_widgets(app: QApplication) -> None:
             widget.deleteLater()
 
 
-def test_winner_dialog_selects_player(app: QApplication) -> None:
+def test_winner_overlay_selects_player(app: QApplication) -> None:
     parent = QWidget()
     apply_theme(parent)
-    dialog = WinnerDialog(
+    dialog = WinnerOverlay(
         match_label="R2M1",
         table_number=1,
         choices=(("Jordan M.", 0), ("Reese N.", 1)),
@@ -105,3 +106,42 @@ def test_paint_dot_grid_draws_without_error(app: QApplication) -> None:
     paint_dot_grid(painter, QRect(0, 0, 64, 64), spacing=16)
     painter.end()
     assert image.pixelColor(0, 0).name() == THEME.canvas_dot
+
+
+def test_modal_overlay_dismisses_on_backdrop_click_and_escape(app: QApplication) -> None:
+    host = QWidget()
+    apply_theme(host)
+    host.resize(900, 640)
+    host.show()
+    app.processEvents()
+    overlay = ConfirmOverlay(
+        ConfirmSpec(
+            title="Return to Main Menu?",
+            text="Your progress is saved automatically.",
+            kind="menu",
+        ),
+        host,
+    )
+    winner = WinnerOverlay(
+        match_label="R1M1",
+        table_number=1,
+        choices=(("Alice", 0), ("Bob", 1)),
+        parent=host,
+    )
+    try:
+        QTimer.singleShot(
+            0,
+            lambda: QTest.mouseClick(overlay, Qt.MouseButton.LeftButton, pos=QPoint(8, 8)),
+        )
+        assert overlay.exec() == int(QDialog.DialogCode.Rejected)
+        assert active_modal() is None
+
+        QTimer.singleShot(0, lambda: QTest.keyClick(winner, Qt.Key.Key_Escape))
+        assert winner.exec() == int(QDialog.DialogCode.Rejected)
+        assert winner.selected_player is None
+        assert active_modal() is None
+    finally:
+        overlay.deleteLater()
+        winner.deleteLater()
+        host.close()
+        host.deleteLater()

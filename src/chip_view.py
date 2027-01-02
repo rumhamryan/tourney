@@ -61,6 +61,7 @@ from match_card import (
     forfeit_red,
     muted_text,
 )
+from modal_overlay import WinnerOverlay
 from theme import THEME
 from tournament_summary import TournamentSummary
 from ui_metrics import (
@@ -78,7 +79,6 @@ from ui_widgets import (
     SurfacePanel,
     ThemedComboBox,
     TournamentHeader,
-    WinnerDialog,
 )
 
 _MAX_WIDGET_HEIGHT = 16_777_215
@@ -104,7 +104,7 @@ _STATUS_BADGES: dict[str, tuple[str, QColor, str]] = {
 }
 
 
-class _ResultDialog(WinnerDialog):
+class _ResultDialog(WinnerOverlay):
     def __init__(self, state: ChipTournament, match: ChipMatch, parent: QWidget) -> None:
         names = [state.players[index].name for index in match.players]
         labels = [

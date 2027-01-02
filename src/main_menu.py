@@ -1,5 +1,6 @@
 """Launch the Tourney desktop main menu."""
 
+import re
 import sys
 from dataclasses import replace
 from datetime import datetime
@@ -14,21 +15,17 @@ from PySide6.QtGui import (
     QKeySequence,
     QResizeEvent,
     QShortcut,
-    QShowEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QDialog,
     QFileDialog,
-    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
-    QSizePolicy,
-    QSpacerItem,
     QStackedLayout,
     QTreeWidget,
     QTreeWidgetItem,
@@ -48,6 +45,7 @@ from chip_tournament import resume_player as resume_chip_player
 from chip_tournament import start_tournament as start_chip_tournament
 from chip_tournament import withdraw_player as withdraw_chip_player
 from chip_view import ChipView
+from modal_overlay import ConfirmKind, ConfirmOverlay, ConfirmSpec, HeaderPill, ModalOverlay
 from player_entry import PlayerEntry
 from table_scheduler import SchedulingResult, schedule_tables
 from theme import THEME, apply_theme, propagate_font
@@ -219,19 +217,23 @@ def _status_color(status: str) -> str:
     return THEME.text_muted
 
 
-class _PlayersDialog(QDialog):
-    """Inspect the full roster and put players on hold, resume them, or withdraw them."""
+class _PlayersDialog(ModalOverlay):
+    """In-window blurred overlay to inspect the roster, hold/resume, or withdraw players."""
 
     def __init__(self, state: TournamentSnapshot, parent: QWidget) -> None:
-        super().__init__(parent)
+        eligible = (
+            eligible_players(state) if isinstance(state, TournamentState) else chip_eligible(state)
+        )
+        pills = (
+            HeaderPill("Players", "neutral"),
+            HeaderPill(f"{len(eligible)} active", "accent" if eligible else "neutral"),
+        )
+        super().__init__(parent, pills=pills, card_min_width=620, card_max_width=760)
         self.player_index: int | None = None
         self.action: str | None = None
         self.setWindowTitle("Players")
-        self.setMinimumSize(680, 440)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(14)
-        panel = SurfacePanel("Tournament Roster")
+
+        panel = SurfacePanel()
         self.roster = QTreeWidget()
         self.roster.setObjectName("surfaceTree")
         self.roster.setHeaderLabels(["Player", "Status"])
@@ -239,17 +241,23 @@ class _PlayersDialog(QDialog):
         self.roster.setAlternatingRowColors(True)
         self.roster.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.roster.setAccessibleName("Tournament participants")
+        self.roster.setMinimumHeight(260)
+        self.roster.setMaximumHeight(420)
         self.roster.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.roster.header().setStretchLastSection(True)
         self._populate(state)
         panel.body_layout.addWidget(self.roster, 1)
-        layout.addWidget(panel, 1)
-        layout.addLayout(self._build_buttons())
+        self.body_layout.addWidget(panel, 1)
+        self.body_layout.addLayout(self._build_buttons())
         self.roster.itemSelectionChanged.connect(self._selection_changed)
         self._selection_changed()
         font = QFont(self.font())
         font.setPointSizeF(BODY_POINT_SIZE * OPERATOR_DIALOG_SCALE * 0.75)
-        propagate_font(self, font)
+        propagate_font(self.card, font)
+        self.header_bar.setFont(font)
+
+    def _initial_focus_widget(self) -> QWidget | None:
+        return self.roster
 
     def _build_buttons(self) -> QHBoxLayout:
         buttons = QHBoxLayout()
@@ -319,67 +327,51 @@ class _PlayersDialog(QDialog):
             self.accept()
 
 
-class _MessageDialog(QMessageBox):
-    """Enlarge standard message boxes while preserving their natural proportions."""
+def _infer_confirm_details(title: str, text: str) -> tuple[ConfirmKind, str, str, str]:
+    """Derive modal pill kind, optional table tag, body text, and amber callout."""
+    if title.startswith("Undo"):
+        match = re.search(r"\btable\s+(\d+)\b", text, re.IGNORECASE)
+        table_tag = f"Table {match.group(1)}" if match else ""
+        callout = "Stop any affected play before confirming."
+        body = text.replace(f" {callout}", "").strip() if callout in text else text
+        return "undo", table_tag, body, callout if (callout in text or table_tag) else ""
+    if title.startswith("Resume "):
+        return "resume", "", text, ""
+    if title.startswith("Withdraw "):
+        return "withdraw", "", text, ""
+    if title.startswith("Replace "):
+        return "overwrite", "", text, ""
+    return "menu", "", text, ""
 
-    def __init__(self, title: str, text: str, parent: QWidget, *, warning: bool = False) -> None:
+
+class _MessageDialog(ConfirmOverlay):
+    """In-window blurred confirmation and warning overlay replacing QMessageBox."""
+
+    def __init__(
+        self,
+        title: str,
+        text: str,
+        parent: QWidget,
+        *,
+        warning: bool = False,
+        confirm_label: str | None = None,
+    ) -> None:
+        if warning:
+            kind: ConfirmKind = "warning"
+            table_tag, body, callout = "", text, ""
+        else:
+            kind, table_tag, body, callout = _infer_confirm_details(title, text)
         super().__init__(
-            QMessageBox.Icon.Warning if warning else QMessageBox.Icon.Question,
-            title,
-            text,
-            QMessageBox.StandardButton.Ok
-            if warning
-            else QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            ConfirmSpec(
+                title=title,
+                text=body,
+                kind=kind,
+                confirm_label=confirm_label,
+                callout=callout,
+                table_tag=table_tag,
+            ),
             parent,
         )
-        self.setDefaultButton(
-            QMessageBox.StandardButton.Ok if warning else QMessageBox.StandardButton.No
-        )
-        self.setTextFormat(Qt.TextFormat.PlainText)
-        self._enlarged = False
-
-    def showEvent(self, event: QShowEvent) -> None:
-        super().showEvent(event)
-        if self._enlarged:
-            return
-        self._enlarged = True
-        original = self.size()
-        button_sizes = [button.sizeHint() for button in self.buttons()]
-        font = QFont(self.font())
-        font.setPointSizeF(font.pointSizeF() * OPERATOR_DIALOG_SCALE)
-        propagate_font(self, font)
-        for button, size in zip(self.buttons(), button_sizes, strict=True):
-            button.setMinimumSize(
-                round(size.width() * OPERATOR_DIALOG_SCALE),
-                round(size.height() * OPERATOR_DIALOG_SCALE),
-            )
-        self._enlarge_layout(
-            round(original.width() * OPERATOR_DIALOG_SCALE),
-            round(original.height() * OPERATOR_DIALOG_SCALE),
-        )
-
-    def _enlarge_layout(self, width: int, height: int) -> None:
-        layout = self.layout()
-        assert isinstance(layout, QGridLayout)
-        margins = layout.contentsMargins()
-        layout.setContentsMargins(
-            round(margins.left() * OPERATOR_DIALOG_SCALE),
-            round(margins.top() * OPERATOR_DIALOG_SCALE),
-            round(margins.right() * OPERATOR_DIALOG_SCALE),
-            round(margins.bottom() * OPERATOR_DIALOG_SCALE),
-        )
-        layout.setSpacing(round(layout.spacing() * OPERATOR_DIALOG_SCALE))
-        margins = layout.contentsMargins()
-        spacer = QSpacerItem(
-            max(0, width - margins.left() - margins.right()),
-            max(0, height - layout.minimumSize().height() - layout.verticalSpacing()),
-            QSizePolicy.Policy.Minimum,
-            QSizePolicy.Policy.Minimum,
-        )
-        # Keep Qt's message-box sizing while reserving the requested enlargement.
-        layout.addItem(spacer, layout.rowCount(), 0, 1, layout.columnCount())
-        layout.activate()
-        self.setMinimumSize(width, height)
 
 
 class _SchedulingThread(QThread):
@@ -626,7 +618,13 @@ class MainMenu(QDialog):
         if self._pending_document is not None or self._saving:
             return
         if self.pages.currentWidget() is not self.menu_page:
-            answer = self._confirm_action("Return to Main Menu?", "Return to the main menu?")
+            answer = self._confirm_action(
+                "Return to Main Menu?",
+                (
+                    "Your tournament progress is saved automatically and can be reopened "
+                    "anytime via Load Tournament."
+                ),
+            )
             if answer != QMessageBox.StandardButton.Yes:
                 return
         self.pages.setCurrentWidget(self.menu_page)
@@ -938,13 +936,7 @@ class MainMenu(QDialog):
     def _confirm_action(
         self, title: str, text: str, *, confirm_label: str | None = None
     ) -> QMessageBox.StandardButton:
-        dialog = _MessageDialog(title, text, self)
-        if confirm_label is not None:
-            confirm = dialog.button(QMessageBox.StandardButton.Yes)
-            cancel = dialog.button(QMessageBox.StandardButton.No)
-            assert confirm is not None and cancel is not None
-            confirm.setText(confirm_label.replace("&", "&&"))
-            cancel.setText("Cancel")
+        dialog = _MessageDialog(title, text, self, confirm_label=confirm_label)
         dialog.exec()
         button = dialog.clickedButton()
         answer = (

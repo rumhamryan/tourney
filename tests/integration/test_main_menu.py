@@ -33,6 +33,7 @@ from chip_tournament import record_result as record_chip_result
 from chip_tournament import withdraw_player as withdraw_chip_player
 from chip_view import _ResultDialog as _ChipResultDialog
 from main_menu import MainMenu, _PlayersDialog, main
+from modal_overlay import active_modal
 from player_entry import PlayerEntry
 from tournament_file import TournamentDocument, read_tournament_file
 from tournament_state import MatchProgress, TableLabel, TournamentState, match_players
@@ -150,7 +151,7 @@ def _start_chip_players(entry: PlayerEntry, chips: list[int], tables: int = 1) -
 
 def _choose_chip_winner(menu: MainMenu, identifier: str, position: int = 0) -> None:
     def choose() -> None:
-        dialog = QApplication.activeModalWidget()
+        dialog = active_modal()
         assert isinstance(dialog, _ChipResultDialog)
         dialog.winner_buttons[position].click()
 
@@ -289,7 +290,7 @@ def test_chip_dialog_has_only_two_winner_buttons_and_cancel_preserves_state(
     contents: list[tuple[list[str], list[str]]] = []
 
     def cancel() -> None:
-        dialog = QApplication.activeModalWidget()
+        dialog = active_modal()
         assert isinstance(dialog, _ChipResultDialog)
         contents.append(
             (
@@ -312,10 +313,8 @@ def test_chip_match_and_winner_support_keyboard(menu: MainMenu, chip_entry: Play
     QApplication.processEvents()
 
     def choose() -> None:
-        dialog = QApplication.activeModalWidget()
+        dialog = active_modal()
         assert isinstance(dialog, _ChipResultDialog)
-        dialog.activateWindow()
-        QApplication.processEvents()
         dialog.winner_buttons[1].setFocus()
         QTest.keyClick(dialog.winner_buttons[1], Qt.Key.Key_Return)
 
@@ -424,7 +423,7 @@ def test_chip_long_names_keep_full_identity(menu: MainMenu, chip_entry: PlayerEn
     seen: list[str] = []
 
     def choose() -> None:
-        dialog = QApplication.activeModalWidget()
+        dialog = active_modal()
         assert isinstance(dialog, _ChipResultDialog)
         seen.extend(button.accessibleName() for button in dialog.winner_buttons)
         dialog.winner_buttons[0].click()
@@ -519,7 +518,7 @@ def test_start_assigns_tables_and_recording_winner_refills_them(
     ]
 
     def choose_winner() -> None:
-        dialog = QApplication.activeModalWidget()
+        dialog = active_modal()
         assert isinstance(dialog, _ResultDialog)
         dialog.winner_buttons[1].click()
 
@@ -538,7 +537,7 @@ def test_result_dialog_cancel_preserves_snapshot(menu: MainMenu, entry: PlayerEn
     original = menu.tournament
 
     def cancel() -> None:
-        dialog = QApplication.activeModalWidget()
+        dialog = active_modal()
         assert isinstance(dialog, _ResultDialog)
         dialog.reject()
 
@@ -555,10 +554,8 @@ def test_result_can_be_recorded_using_keyboard(
     focus_checks: list[bool] = []
 
     def choose_winner() -> None:
-        dialog = QApplication.activeModalWidget()
+        dialog = active_modal()
         assert isinstance(dialog, _ResultDialog)
-        dialog.activateWindow()
-        QApplication.processEvents()
         dialog.winner_buttons[0].setFocus()
         QTest.keyClick(dialog.winner_buttons[0], Qt.Key.Key_Tab)
         focus_checks.append(dialog.winner_buttons[1].hasFocus())
@@ -619,19 +616,18 @@ def test_result_dialog_is_larger_and_player_text_fits(
     width: int,
     height: int,
 ) -> None:
-    minimum_dialog_size = (720, 200)
+    minimum_card_size = (520, 220)
     minimum_button_height = 72
     menu.resize(width, height)
     application.processEvents()
-    reference = QDialog(menu)
-    expected_font_size = reference.font().pointSizeF() * 1.5
-    reference.deleteLater()
+    expected_font_size = max(16.0, menu.font().pointSizeF() * 1.25)
     dialog = _result_dialog(menu, tournament_format)
     try:
-        dialog.show()
+        dialog.open_overlay()
         application.processEvents()
-        assert dialog.width() >= minimum_dialog_size[0]
-        assert dialog.height() >= minimum_dialog_size[1]
+        assert dialog.size() == menu.size()
+        assert dialog.card.width() >= minimum_card_size[0]
+        assert dialog.card.height() >= minimum_card_size[1]
         for button in dialog.winner_buttons:
             assert button.height() >= minimum_button_height
             assert button.font().pointSizeF() == pytest.approx(expected_font_size)
@@ -798,7 +794,7 @@ def test_click_active_match_records_result_and_shows_champion(
     _start_players(entry, ["Alice", "Bob"])
 
     def choose_winner() -> None:
-        dialog = QApplication.activeModalWidget()
+        dialog = active_modal()
         assert isinstance(dialog, _ResultDialog)
         assert dialog.winner_buttons[0].text() != dialog.winner_buttons[1].text()
         dialog.winner_buttons[1].click()
@@ -2364,7 +2360,7 @@ def test_zoomed_bracket_matches_remain_clickable(
     active = next(item for item in menu.tournament.progress if item.status == "in_progress")
 
     def choose_winner() -> None:
-        dialog = QApplication.activeModalWidget()
+        dialog = active_modal()
         assert isinstance(dialog, _ResultDialog)
         dialog.winner_buttons[0].click()
 

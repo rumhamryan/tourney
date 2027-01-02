@@ -15,6 +15,7 @@ from chip_tournament import start_tournament as start_chip_tournament
 from chip_tournament import withdraw_player as withdraw_chip_player
 from chip_view import ChipView
 from main_menu import MainMenu, _PlayersDialog
+from modal_overlay import ConfirmOverlay, active_modal
 from recap_podium import RecapContent
 from tournament_file import ResultRecord, load_document
 from tournament_state import MatchProgress, TournamentState
@@ -68,7 +69,7 @@ def test_players_dialog_withdraw_reload_and_undo(
     original = window.document
 
     def choose() -> None:
-        dialog = QApplication.activeModalWidget()
+        dialog = active_modal()
         assert isinstance(dialog, _PlayersDialog)
         item = dialog.roster.topLevelItem(0)
         assert item is not None
@@ -140,8 +141,8 @@ def test_players_dialog_distinguishes_duplicate_names_and_ineligible_players(
 
 def test_withdrawal_confirmation_uses_named_action_and_cancel(window: MainMenu) -> None:
     def cancel() -> None:
-        dialog = QApplication.activeModalWidget()
-        assert isinstance(dialog, QMessageBox)
+        dialog = active_modal()
+        assert isinstance(dialog, ConfirmOverlay)
         confirm = dialog.button(QMessageBox.StandardButton.Yes)
         cancel_button = dialog.button(QMessageBox.StandardButton.No)
         assert confirm is not None and cancel_button is not None
@@ -781,8 +782,8 @@ def test_dismissing_menu_confirmation_keeps_tournament_open(
     defaults = []
 
     def dismiss() -> None:
-        dialog = QApplication.activeModalWidget()
-        assert isinstance(dialog, QMessageBox)
+        dialog = active_modal()
+        assert isinstance(dialog, ConfirmOverlay)
         defaults.append(dialog.defaultButton() == dialog.button(QMessageBox.StandardButton.No))
         QTest.keyClick(dialog, Qt.Key.Key_Escape)
 
@@ -835,43 +836,38 @@ def test_operator_dialogs_scale_their_natural_size_without_large_empty_boxes(
 ) -> None:
     start(window, tmp_path / "tournament.json")
     window._record_result("W1", 0)
-    original_size, original_font = _message_metrics(window, tmp_path / "tournament.json", action)
-    sizes = []
+    minimum_font = 13.0
+    card_sizes: list[QSize] = []
     fonts: list[float] = []
     buttons_fit: list[bool] = []
-    defaults = []
+    defaults: list[bool] = []
 
     def inspect_and_cancel() -> None:
-        dialog = QApplication.activeModalWidget()
-        assert isinstance(dialog, QMessageBox)
-        sizes.append(dialog.size())
+        dialog = active_modal()
+        assert isinstance(dialog, ConfirmOverlay)
+        assert dialog.size() == window.size()
+        card_sizes.append(dialog.card.size())
         fonts.extend(
-            label.font().pointSizeF() for label in dialog.findChildren(QLabel) if label.text()
+            label.font().pointSizeF() for label in dialog.card.findChildren(QLabel) if label.text()
         )
         fonts.extend(button.font().pointSizeF() for button in dialog.buttons())
-        fonts.extend(editor.font().pointSizeF() for editor in dialog.findChildren(QTextEdit))
         buttons_fit.extend(
             button.width() >= button.sizeHint().width() for button in dialog.buttons()
         )
         default = (
             QMessageBox.StandardButton.Ok if action == "warning" else QMessageBox.StandardButton.No
         )
-        defaults.append(dialog.defaultButton() == dialog.button(default))
-        dialog.button(default).click()
+        default_btn = dialog.button(default)
+        assert default_btn is not None
+        defaults.append(dialog.defaultButton() == default_btn)
+        default_btn.click()
 
     QTimer.singleShot(0, inspect_and_cancel)
     _request_dialog(window, tmp_path / "tournament.json", action)
-    assert (
-        round(original_size.width() * 1.5)
-        <= sizes[0].width()
-        <= round(original_size.width() * 1.5) + 32
-    )
-    assert (
-        round(original_size.height() * 1.5)
-        <= sizes[0].height()
-        <= round(original_size.height() * 1.5) + 100
-    )
-    assert fonts and all(font == pytest.approx(original_font * 1.5) for font in fonts)
+    minimum_card_size = (440, 180)
+    assert card_sizes[0].width() >= minimum_card_size[0]
+    assert card_sizes[0].height() >= minimum_card_size[1]
+    assert fonts and all(font >= minimum_font for font in fonts)
     assert all(buttons_fit)
     assert defaults == [True]
     assert window.pages.currentWidget() is window.bracket_view
@@ -894,13 +890,11 @@ def test_error_messages_keep_native_labels_and_readable_text(
     text_editors = []
 
     def inspect_and_close() -> None:
-        dialog = QApplication.activeModalWidget()
-        assert isinstance(dialog, QMessageBox)
-        label = dialog.findChild(QLabel, "qt_msgbox_label")
-        assert label is not None
-        assert dialog.textFormat() == Qt.TextFormat.PlainText
+        dialog = active_modal()
+        assert isinstance(dialog, ConfirmOverlay)
+        label = dialog.message_label
+        assert label.textFormat() == Qt.TextFormat.PlainText
         messages.append(label.text())
-        # Qt chooses wrapping based on the platform's fonts, style, and available width.
         readable.append(
             label.wordWrap()
             or all(
@@ -909,7 +903,9 @@ def test_error_messages_keep_native_labels_and_readable_text(
             )
         )
         text_editors.append(bool(dialog.findChildren(QTextEdit)))
-        dialog.button(QMessageBox.StandardButton.Ok).click()
+        ok_btn = dialog.button(QMessageBox.StandardButton.Ok)
+        assert ok_btn is not None
+        ok_btn.click()
 
     QTimer.singleShot(0, inspect_and_close)
     window._show_warning("Could Not Save Tournament", text)
@@ -932,7 +928,7 @@ def _first_active_player(window: MainMenu, format_: str) -> int:
 
 
 def _click_hold_in_dialog(player_index: int, expected_label: str) -> None:
-    dialog = QApplication.activeModalWidget()
+    dialog = active_modal()
     assert isinstance(dialog, _PlayersDialog)
     item = dialog.roster.topLevelItem(player_index)
     assert item is not None

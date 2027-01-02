@@ -42,6 +42,7 @@ from match_card import (
     MatchCardData,
     MatchCardSlot,
 )
+from modal_overlay import WinnerOverlay
 from theme import THEME
 from tournament_state import (
     _MAX_TABLES,
@@ -70,7 +71,6 @@ from ui_widgets import (
     FooterToolbar,
     ShortcutButton,
     TournamentHeader,
-    WinnerDialog,
     paint_dot_grid,
 )
 
@@ -224,7 +224,7 @@ class _BracketGraphics(QGraphicsView):
         return 1
 
 
-class _ResultDialog(WinnerDialog):
+class _ResultDialog(WinnerOverlay):
     def __init__(self, state: TournamentState, parent: QWidget, match_id: str = "") -> None:
         active = [item for item in state.progress if item.status == "in_progress"]
         match = next((item for item in active if item.match_id == match_id), None)

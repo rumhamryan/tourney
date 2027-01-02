@@ -44,7 +44,10 @@ class ThemePalette:
     accent_soft: str
     winner_green: str
     forfeit_red: str
+    danger_strong: str
+    danger_hover: str
     danger_soft: str
+    danger_border: str
     hold_accent: str
     hold_border: str
     hold_soft: str
@@ -84,7 +87,10 @@ THEME = ThemePalette(
     accent_soft="rgba(34, 197, 94, 0.12)",
     winner_green="#4ade80",
     forfeit_red="#f87171",
+    danger_strong="#dc2626",
+    danger_hover="#ef4444",
     danger_soft="rgba(248, 113, 113, 0.13)",
+    danger_border="rgba(248, 113, 113, 0.45)",
     hold_accent="#facc15",
     hold_border="rgba(250, 204, 21, 0.50)",
     hold_soft="rgba(250, 204, 21, 0.13)",
@@ -202,6 +208,60 @@ QPushButton#dangerGhostButton:disabled {{
     color: {t.text_dim};
     border-color: {t.border};
     background-color: transparent;
+}}
+QPushButton#dangerButton {{
+    background-color: {t.danger_strong};
+    color: #ffffff;
+    border: 1px solid {t.forfeit_red};
+    font-weight: 600;
+}}
+QPushButton#dangerButton:hover {{
+    background-color: {t.danger_hover};
+    border-color: {t.forfeit_red};
+}}
+QPushButton#amberButton {{
+    background-color: {t.hold_soft};
+    color: {t.hold_accent};
+    border: 1px solid {t.hold_border};
+    font-weight: 600;
+}}
+QPushButton#amberButton:hover {{
+    background-color: rgba(250, 204, 21, 0.24);
+    border-color: {t.hold_accent};
+}}
+QFrame#modalCard {{
+    background-color: {t.surface};
+    border: 1px solid {t.border_strong};
+    border-radius: 14px;
+}}
+QFrame#modalHeader {{
+    background-color: {t.surface_alt};
+    border: none;
+    border-bottom: 1px solid {t.border};
+    border-top-left-radius: 13px;
+    border-top-right-radius: 13px;
+}}
+QToolButton#modalCloseButton {{
+    background-color: transparent;
+    color: {t.text_muted};
+    border: none;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-weight: 600;
+}}
+QToolButton#modalCloseButton:hover {{
+    background-color: {t.button_bg};
+    color: {t.text};
+}}
+QFrame#modalImpactBox {{
+    background-color: {t.bg};
+    border: 1px solid {t.border};
+    border-radius: 10px;
+}}
+QFrame#modalCalloutAmber {{
+    background-color: {t.hold_bg};
+    border: 1px solid {t.hold_border};
+    border-radius: 8px;
 }}
 QPushButton#formatCardButton,
 QPushButton#formatCardButton:focus {{
