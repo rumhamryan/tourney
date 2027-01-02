@@ -26,7 +26,7 @@ $specification = Join-Path $projectRoot 'packaging/tourney.spec'
 Push-Location -LiteralPath $projectRoot
 try {
     Write-Host 'Installing locked application and build dependencies...'
-    & uv.exe sync --locked --group build --python 3.12
+    & uv.exe sync --locked --group build
     if ($LASTEXITCODE -ne 0) {
         throw 'Dependency installation failed. Check network access and uv.lock.'
     }

@@ -1,6 +1,6 @@
 [project]
 name = "tourney"
-version = "1.0.3"
+version = "1.0.4"
 description = "Program to run brackets or a chip tournament."
 readme = "README.md"
 requires-python = "==3.12.16"
